@@ -79,7 +79,7 @@ git push -u origin main
 gh repo edit --add-topic rust --add-topic ascii-art --add-topic terminal --add-topic video-player --add-topic kitty --add-topic linux
 ```
 
-Превью создано из синтетического тестового видео FFmpeg. Оно не содержит чужого опенинга или личных записей.
+Превью содержит ASCII-кадр из локального `badapple.mp4`, обработанный самим плеером при качестве `2` в монохромном режиме.
 
 ## 6. Сделать релиз 0.1.0
 
