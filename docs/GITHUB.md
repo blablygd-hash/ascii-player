@@ -9,12 +9,14 @@ Git хранит историю изменений локально. GitHub ра
 `gh` уже установлен на текущей машине. Выполни в своём терминале:
 
 ```sh
-gh auth login --hostname github.com --git-protocol https --web
+gh auth login --hostname github.com --git-protocol https --web --scopes workflow
 gh auth setup-git
 gh auth status
 ```
 
 Первая команда предложит войти в браузере и подтвердить код. После успешного входа третья команда покажет активный аккаунт. Это стандартный [вход через GitHub CLI](https://cli.github.com/manual/gh_auth_login).
+
+Право `workflow` нужно для загрузки файла `.github/workflows/check.yml`: [описание прав GitHub](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps). Выполняй вход из своего обычного терминала; наличие авторизации в плагине ChatGPT для этого способа не требуется.
 
 ## 2. Указать автора коммитов
 
