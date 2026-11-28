@@ -28,25 +28,27 @@ impl MediaInfo {
             ])
             .arg(path)
             .output()
-            .map_err(|e| format!("Нужен ffprobe (пакет ffmpeg): {e}"))?;
+            .map_err(|e| format!("ffprobe is required (install FFmpeg): {e}"))?;
         if !output.status.success() {
             return Err(format!(
-                "Не удалось прочитать видео: {}",
+                "Cannot read video: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
             )
             .into());
         }
         let data: Value = serde_json::from_slice(&output.stdout)?;
-        let streams = data["streams"].as_array().ok_or("ffprobe: нет потоков")?;
+        let streams = data["streams"]
+            .as_array()
+            .ok_or("ffprobe: no streams found")?;
         let video = streams
             .iter()
             .find(|s| s["codec_type"] == "video" && s["disposition"]["attached_pic"] != 1)
-            .ok_or("В файле нет видеодорожки")?;
-        let width = video["width"].as_f64().ok_or("Неизвестная ширина видео")?;
+            .ok_or("The file has no video track")?;
+        let width = video["width"].as_f64().ok_or("Unknown video width")?;
         let height = video["height"]
             .as_f64()
             .filter(|v| *v > 0.0)
-            .ok_or("Неизвестная высота видео")?;
+            .ok_or("Unknown video height")?;
         let sar = video["sample_aspect_ratio"]
             .as_str()
             .and_then(|s| s.split_once(':'))
@@ -63,9 +65,12 @@ impl MediaInfo {
         if rotated {
             aspect = 1.0 / aspect;
         }
-        let duration = data["format"]["duration"].as_str().or(video["duration"].as_str())
-            .and_then(|s| s.parse::<f64>().ok()).filter(|n| n.is_finite() && *n > 0.0)
-            .ok_or("Неизвестная длительность видео; первая версия поддерживает локальные файлы с длительностью")?;
+        let duration = data["format"]["duration"]
+            .as_str()
+            .or(video["duration"].as_str())
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|n| n.is_finite() && *n > 0.0)
+            .ok_or("Unknown video duration; local files with a known duration are required")?;
         Ok(Self {
             aspect,
             duration,
@@ -121,10 +126,18 @@ impl Decoder {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()
-                .map_err(|e| format!("Нужен ffmpeg: {e}"))?,
+                .map_err(|e| format!("ffmpeg is required: {e}"))?,
         );
-        let mut stdout = process.0.stdout.take().ok_or("Нет stdout ffmpeg")?;
-        let stderr = process.0.stderr.take().ok_or("Нет stderr ffmpeg")?;
+        let mut stdout = process
+            .0
+            .stdout
+            .take()
+            .ok_or("FFmpeg stdout is unavailable")?;
+        let stderr = process
+            .0
+            .stderr
+            .take()
+            .ok_or("FFmpeg stderr is unavailable")?;
         let (tx, rx) = mpsc::sync_channel(4);
         let length = usize::from(cols) * usize::from(rows) * 3;
         let reader = thread::spawn(move || {
@@ -179,11 +192,11 @@ impl Decoder {
         {
             Ok(frame) => Ok(frame),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                Err("FFmpeg не выдал первый кадр за 15 секунд".into())
+                Err("FFmpeg did not produce a first frame within 15 seconds".into())
             }
             Err(_) => {
                 self.finish()?;
-                Err("FFmpeg не выдал видеокадров".into())
+                Err("FFmpeg produced no video frames".into())
             }
         }
     }

@@ -137,17 +137,17 @@ impl Graphics {
             path.to_path_buf()
         } else {
             let output = Command::new("fc-match").args(["-f", "%{file}", "monospace"]).output()
-                .map_err(|e| format!("Для качества нужен моноширинный шрифт: установи fontconfig или укажи --font /path/font.ttf: {e}"))?;
+                .map_err(|e| format!("Glyph rendering needs a monospace font. Install fontconfig or use --font /path/font.ttf: {e}"))?;
             if !output.status.success() {
-                return Err("fc-match не смог найти шрифт; укажи --font /path/font.ttf".into());
+                return Err("fc-match could not find a font; use --font /path/font.ttf".into());
             }
             PathBuf::from(String::from_utf8(output.stdout)?)
         };
         let font = FontArc::try_from_vec(
             std::fs::read(&path)
-                .map_err(|e| format!("Не удалось открыть шрифт {}: {e}", path.display()))?,
+                .map_err(|e| format!("Cannot open font {}: {e}", path.display()))?,
         )
-        .map_err(|e| format!("Не удалось прочитать шрифт: {e}"))?;
+        .map_err(|e| format!("Cannot parse font: {e}"))?;
         Ok(Self {
             font,
             atlas: Vec::new(),

@@ -2,14 +2,15 @@
 
 ## 0.1.0
 
-- Терминальное воспроизведение локального видео в ASCII-стиле с исходным звуком.
-- Фоновый экспорт всего ролика в ASCII MP4 по Ctrl+E с исходным звуком, отменой Ctrl+X и фиксацией настроек на момент запуска.
-- Полноэкранная подгонка под размер терминала без постоянных панелей.
-- Качество `0.5–4`: больше мелких или меньше крупных символов при том же размере видео.
-- Mono, 256 цветов, truecolor, яркость, контраст, инверсия и пользовательские ASCII-наборы.
-- Пауза, перемотка, громкость, mute и справка `ascii keys`.
-- Двойная буферизация графических кадров и синхронизированная смена изображений.
-- Восстановление терминала после выхода, ошибок и сигналов.
-- Rust-тесты, интеграционные проверки в псевдотерминале и GitHub Actions workflow.
+- ASCII video playback with original audio.
+- Automatic window fitting without permanent playback panels.
+- Adjustable glyph density from 0.5 to 4, with smaller glyphs at higher settings.
+- Monochrome, 256-color, and truecolor output.
+- Brightness, contrast, inversion, and custom character sets.
+- Pause, seek, volume, mute, and `ascii keys` help.
+- Background ASCII MP4 export with Ctrl+E, settings snapshots, and Ctrl+X cancellation.
+- Double-buffered graphics with synchronized frame swaps.
+- Terminal restoration and process cleanup on exit, errors, and signals.
+- Rust tests, terminal integration checks, and GitHub Actions CI.
 
-Проверенная конфигурация: Linux + Kitty. Другие графические терминалы пока экспериментальные; Windows не поддерживается.
+Tested on Linux with Kitty. Other graphics terminals are experimental; Windows is unsupported.

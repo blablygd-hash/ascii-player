@@ -50,8 +50,7 @@ impl Api {
                 break;
             }
         }
-        let library =
-            loaded.ok_or("Нужна libmpv: Arch — пакет mpv; Ubuntu/Debian — libmpv2; macOS — mpv")?;
+        let library = loaded.ok_or("libmpv is required (Arch: mpv; Ubuntu/Debian: libmpv2)")?;
         // SAFETY: exact C ABI signatures; the Library lives as long as Api,
         // and Player destroys its handle before the library is unloaded.
         unsafe {
@@ -94,7 +93,8 @@ impl Player {
     ) -> Result<Self> {
         let api = Api::load()?;
         // SAFETY: mpv_create takes no arguments; null is handled below.
-        let handle = NonNull::new(unsafe { (api.create)() }).ok_or("Не удалось создать libmpv")?;
+        let handle =
+            NonNull::new(unsafe { (api.create)() }).ok_or("Failed to create a libmpv instance")?;
         let mut player = Self { handle, api };
         for (name, value) in [
             ("config", "no"),
@@ -237,16 +237,16 @@ impl Player {
                 21 => return Ok(()), // MPV_EVENT_PLAYBACK_RESTART
                 1 | 7 => {
                     return Err(
-                        "libmpv не смог воспроизвести файл; проверь кодек и аудиоустройство".into(),
+                        "libmpv could not play the file; check the codec and audio device".into(),
                     );
                 }
                 _ => {}
             }
             if crate::terminal::interrupted() {
-                return Err("Воспроизведение прервано".into());
+                return Err("Playback interrupted".into());
             }
         }
-        Err("libmpv: ожидание готовности видео заняло слишком много времени".into())
+        Err("libmpv: timed out waiting for video readiness".into())
     }
 }
 

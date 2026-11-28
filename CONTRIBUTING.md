@@ -1,28 +1,26 @@
-# Участие в разработке
+# Contributing
 
-Сейчас основной проверенный сценарий — Linux + Kitty. Улучшения совместимости с другими терминалами приветствуются; указывай, где проверял изменение.
+Linux with Kitty is the main tested setup. Terminal compatibility fixes are welcome; include the terminal and OS you used to check your changes.
 
-## Сообщение об ошибке
+## Reporting a bug
 
-В GitHub Issue приложи:
+Please include:
 
-- Дистрибутив Linux, название и версию терминала.
-- Команду запуска и шаги воспроизведения.
-- Ожидаемое и фактическое поведение.
-- Значения качества, FPS и режима вывода.
-- Сообщение об ошибке, если оно есть.
+- Your Linux distribution and terminal name/version.
+- The command you ran and the steps to reproduce the problem.
+- What you expected and what happened instead.
+- Quality, FPS, and renderer settings.
+- Any error message.
 
-Для проблем с видео полезны формат, разрешение, FPS и наличие звука. Для экспорта укажи, работает ли просмотр того же файла и установлены ли в FFmpeg кодировщики `libx264` и `aac`.
+For playback issues, the video's format, resolution, frame rate, and audio tracks are useful. For export issues, mention whether the same file plays correctly and whether FFmpeg has the `libx264` and `aac` encoders.
 
-## Изменение кода
+## Making changes
 
-1. Создай отдельную ветку для исправления или функции.
-2. Сохраняй существующие клавиши и чистый экран просмотра.
-3. Добавляй проверки для исправляемой ошибки или нового поведения.
-4. Обновляй README и ТЗ, когда меняется пользовательское поведение.
-5. В pull request опиши проблему, получившееся поведение и выполненные проверки.
+Use a separate branch for each fix or feature. Keep existing shortcuts working, and keep the normal playback screen free of permanent panels.
 
-Проверки из корня проекта:
+Add a regression check when fixing a bug. Update the README and technical specification when the user-facing behavior changes. In your pull request, explain the problem, the resulting behavior, and how you checked it.
+
+Run these from the project root:
 
 ```sh
 cargo fmt --check
@@ -32,4 +30,4 @@ cargo build --release --locked
 python3 tests/terminal_smoke.py
 ```
 
-В терминальных тестах используется звуковой выход `null`: они не проигрывают тестовые тоны через динамики.
+Terminal tests use the null audio output, so they won't play test tones through the speakers.

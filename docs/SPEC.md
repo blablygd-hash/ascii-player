@@ -1,12 +1,10 @@
-# ASCII Player — техническое задание v0.1.0
+# Technical specification
 
-Документ описывает реализованную первую версию и границы её поддержки. Будущие возможности перечислены отдельно и не считаются готовыми.
+This document describes the current implementation of ASCII Player 0.1.0.
 
-## 1. Назначение
+## Scope
 
-Локальный видеоплеер для Linux, который показывает видео в ASCII-стиле прямо в терминале, воспроизводит исходный звук и позволяет менять детализацию во время просмотра.
-
-Основной сценарий:
+A local video player for Linux that displays ASCII animation with source audio and adjustable rendering. It also exports the entire input as an ASCII MP4.
 
 ```sh
 ascii video.mp4
@@ -14,123 +12,109 @@ ascii video.mp4 --quality 2
 ascii keys
 ```
 
-Имя собранного бинарника — `ascii-player`; пользовательская команда `ascii` устанавливается как символическая ссылка на него.
+The compiled binary is `ascii-player`. The installation instructions add `ascii` as a symlink to it.
 
-## 2. Платформа и совместимость
+Inputs must be local files with a known duration and codecs supported by the installed FFmpeg and libmpv. The decoder selects the first video track that isn't cover art. The main use case is a file with a single video track.
 
-- Основная проверенная конфигурация: Linux + Kitty `0.51.1`, локально на Arch Linux.
-- Обычный текстовый вывод рассчитан на ANSI-терминал с поддержкой курсорных escape-последовательностей. Монохромный и 256-цветный режимы доступны, если truecolor не поддерживается.
-- Повышенная детализация требует Kitty graphics. Ghostty и WezTerm распознаются автоматически, но поддержка приложения в них пока экспериментальная.
-- Автоопределение основано на `TERM`, `TERM_PROGRAM` и отсутствии `TMUX`; полноценного запроса возможностей терминала нет.
-- Через tmux графический режим автоматически не включается.
-- macOS не проверялась. Windows не поддерживается из-за Unix API в текущем коде.
+## Platform and dependencies
 
-Минимальные версии терминала и Rust не установлены тестированием; для сборки используется актуальный Rust stable. Локальная проверка: Rust `1.99.1`.
+Linux with Kitty 0.51.1 is the tested configuration. Other ANSI terminals can use text rendering. Ghostty and WezTerm are detected as graphics-capable, but haven't been tested with this application. Graphics detection checks `TERM`, `TERM_PROGRAM`, and `TMUX`; it doesn't query terminal capabilities.
 
-## 3. Внешние зависимости
+Automatic graphics mode is disabled under tmux. macOS is untested. Windows is unsupported because terminal handling uses Unix APIs. Minimum Rust and terminal versions have not been established; builds use current Rust stable.
 
-| Компонент | Назначение |
+| Component | Purpose |
 | --- | --- |
-| Rust / Cargo | Сборка приложения |
-| FFprobe | Метаданные: видеопоток, пропорции, длительность, наличие аудио |
-| FFmpeg | Декодирование и уменьшение кадров до ASCII-сетки |
-| libmpv | Звук, пауза, перемотка и время воспроизведения |
-| fontconfig + моноширинный шрифт | Выбор TTF/OTF для графического ASCII-рендера |
-| Python 3 | Только интеграционные проверки разработчика |
+| Rust / Cargo | Build the application |
+| FFprobe | Read video metadata and track information |
+| FFmpeg | Decode RGB frames and encode MP4 output |
+| libmpv | Audio playback, pause, seek, and the playback clock |
+| fontconfig + a monospace font | Find a font for glyph rasterization |
+| Python 3 | Run terminal integration tests |
 
-libmpv загружается динамически; одного Rust-бинарника для запуска без системных зависимостей недостаточно. Исполняемый файл `mpv` для воспроизведения не запускается.
+libmpv is loaded dynamically. The `mpv` executable isn't launched for playback. MP4 export needs FFmpeg's `libx264` and `aac` encoders.
 
-Rust-библиотеки: `clap`, `libc`, `libloading`, `serde_json`, `signal-hook-registry`, `ab_glyph`, `flate2`, `tempfile`. Для MP4-экспорта FFmpeg должен содержать `libx264` и `aac`.
+Rust dependencies are listed in `Cargo.toml` and pinned in `Cargo.lock`.
 
-## 4. Функции
+## Playback
 
-1. Открывать один локальный видеофайл с известной длительностью. Формат должен декодироваться установленными FFmpeg и libmpv.
-2. Воспроизводить исходную аудиодорожку с регулировкой громкости и mute. Файлы без аудио тоже должны проигрываться.
-3. По умолчанию показывать только видео, центрируя его в доступной площади терминала и сохраняя пропорции с учётом формы символьной ячейки.
-4. Подстраиваться под изменение размера окна, включая переход в полноэкранный режим терминала.
-5. Поддерживать паузу, перемотку на ±5 секунд и возврат к началу.
-6. Поддерживать mono, 256 цветов и truecolor, регулировки яркости и контраста, инверсию и переключение символьных наборов.
-7. Принимать пользовательский набор из 2–128 печатных ASCII-символов от тёмного к светлому.
-8. Показывать список горячих клавиш командой `ascii keys` и справкой по `?` / `h` во время просмотра.
-9. При обычном выходе, ошибке и обрабатываемом сигнале восстанавливать терминал, показывать курсор, удалять графические буферы и завершать декодер.
-10. По Ctrl+E запускать независимую фоновую конвертацию всего файла с начала в ASCII MP4, фиксируя текущие настройки, сетку, FPS и размер вывода. Существующие файлы не перезаписываются.
-11. Сохранять исходную первую аудиодорожку в AAC независимо от громкости/mute просмотра; видео кодировать в H.264. Поддерживать экспорт файлов без звука.
-12. По Ctrl+X отменять экспорт, удаляя временный файл. Показывать прогресс в заголовке и справке; ошибки экспорта не должны завершать просмотр. После EOF ждать активный экспорт; явное закрытие плеера его отменяет.
+- Display one local video at a time, with audio when available.
+- Fit the video into the terminal and preserve its aspect ratio, accounting for character cell proportions.
+- Resize with the window, including full-screen transitions.
+- Keep the normal playback screen free of permanent controls; show help on demand.
+- Support pause, resume, five-second seeks, and restart.
+- Support volume and mute, monochrome, 256 colors, truecolor, brightness, contrast, and density inversion.
+- Accept 2-128 printable ASCII characters, ordered from dark to light.
+- Restore the terminal and cursor, free graphics buffers, and stop child processes on exit, errors, and handled signals.
 
-Полный список клавиш — в [README](../README.md#управление).
+The full key map is in the [README](../README.md#controls).
 
-## 5. Качество и ограничения параметров
+## Rendering
 
-| Параметр | Диапазон / поведение |
+FFprobe provides metadata. FFmpeg scales decoded RGB frames to the character grid. Rust adjusts the pixel colors and maps luminance to a character in the selected ramp.
+
+At quality 1, output is ordinary ANSI text. Other quality values rasterize the ASCII glyphs into RGB images for Kitty graphics. The font comes from `fc-match monospace` or `--font`; terminal font settings aren't changed.
+
+| Setting | Range / default |
 | --- | --- |
-| Качество | `0.5–4`, по умолчанию `1`; ↑ / ↓ с шагом `0.25` |
-| FPS | `5–60`, по умолчанию `24`; целевой предел, не гарантия фактической частоты |
-| Ручная ширина | `20–500` колонок; без ограничения — по размеру окна |
-| Яркость | `−1…1`, по умолчанию `0` |
-| Контраст | `0.1–3`, по умолчанию `1` |
-| Громкость | `0–100%`, по умолчанию `70%` |
-| Пропорции символьной ячейки | `0.2–1.2`, по умолчанию `0.5` |
-| Растеризованный кадр | Не более `2400×1600` пикселей |
-| Виртуальная ASCII-сетка | Не более `4096` колонок и строк |
+| Quality | 0.5-4; default 1; arrow-key step 0.25 |
+| FPS | 5-60; default 24; target rate rather than a guaranteed throughput |
+| Manual width limit | 20-500 columns; unset by default |
+| Brightness | -1 to 1; default 0 |
+| Contrast | 0.1-3; default 1 |
+| Volume | 0-100%; default 70% |
+| Cell width/height ratio | 0.2-1.2; default 0.5 |
+| Raster size | Up to 2400x1600 pixels |
+| Virtual character grid | Up to 4096 columns and rows |
 
-Качество `2` примерно удваивает число колонок и строк: символов становится вчетверо больше, а их линейный размер уменьшается вдвое. Размер видео в окне сохраняется. Изменение качества стрелками снимает ручное ограничение ширины.
+Quality 2 roughly doubles the grid in each direction, giving four times as many glyphs at half the linear size. The video keeps the same on-screen size. Adjusting quality removes any manual width limit.
 
-При качестве `1` используется обычный текст. При других значениях ASCII-глифы растеризуются в RGB-изображение и передаются через Kitty graphics. Шрифт терминала и его конфигурация не меняются.
+The decoder queue holds at most four frames. Playback uses libmpv's time rather than an independent clock; overdue video frames are dropped. Changing the grid or FPS briefly pauses playback while the decoder restarts at the current position.
 
-## 6. Устройство
+Graphics presentation uses two image IDs. Each new image is uploaded to the hidden slot. A short synchronized update places it and frees the previous image. Uploads happen outside that update so a slow transfer leaves the previous frame visible. Layout changes clear text cells rather than issuing an erase-display command that would also delete the uploaded image.
 
-```text
-Локальный файл
-  ├─ FFprobe → параметры видео
-  ├─ FFmpeg → RGB-кадры → ограниченная очередь → Rust ASCII-рендер
-  │                                              ├─ ANSI-текст
-  │                                              └─ растеризация глифов → Kitty graphics
-  ├─ отдельный FFmpeg-декодер → тот же растеризатор → FFmpeg H.264 + AAC → MP4
-  └─ libmpv → аудиовыход + время воспроизведения
-                              └─ синхронизация кадров и перемотки
-```
+## MP4 export
 
-| Файл | Ответственность |
+Ctrl+E starts one background conversion of the entire input from the beginning. The request captures the current picture settings, grid, FPS, font, and output size. Later playback changes don't alter the export.
+
+A separate decoder feeds the same glyph rasterizer used for graphics playback. FFmpeg encodes its RGB frames as H.264 and the first source audio track as AAC. Playback volume and mute don't affect exported audio. Inputs without audio produce MP4 files without an audio track.
+
+Output goes into `ascii-exports` beside the input, or a directory set by `--export-dir`. Encoding writes to a temporary file. Only a completed MP4 is published to its final name, and existing files are preserved by choosing a numbered name.
+
+Progress and the resulting path appear in the window title and help screen. Ctrl+X cancels the conversion and removes the temporary file. Encoding errors are reported without stopping playback. At playback EOF, an active conversion is allowed to finish; explicitly quitting the player cancels it.
+
+Pipe writes are nonblocking and check cancellation under encoder backpressure. Export frame sizes are padded to even dimensions for yuv420p, and the output duration is limited to the source duration.
+
+## Source layout
+
+| File | Responsibility |
 | --- | --- |
-| `src/main.rs` | CLI, клавиши, основной цикл воспроизведения |
-| `src/media.rs` | FFprobe, FFmpeg, очередь кадров и завершение дочернего процесса |
-| `src/audio.rs` | FFI-обёртка над libmpv |
-| `src/render.rs` | Расчёт сетки, яркость, ASCII-символы, текстовый вывод, справка |
-| `src/graphics.rs` | Растеризация глифов и передача графических кадров |
-| `src/export.rs` | Фоновая конвертация MP4, отмена, прогресс и безопасная публикация готового файла |
-| `src/terminal.rs` | Raw mode, клавиатура, размер окна, сигналы и восстановление терминала |
+| `src/main.rs` | CLI, controls, and playback loop |
+| `src/media.rs` | FFprobe, FFmpeg decoding, frame queue, and child cleanup |
+| `src/audio.rs` | libmpv client API wrapper |
+| `src/render.rs` | Grid sizing, tone adjustment, character mapping, text rendering, and help |
+| `src/graphics.rs` | Glyph rasterization and double-buffered graphics presentation |
+| `src/export.rs` | Background conversion, progress, cancellation, and output files |
+| `src/terminal.rs` | Raw mode, keyboard input, window size, signals, and terminal restoration |
 
-Тайминг опирается на время libmpv; отстающие видеокадры пропускаются. Точность вывода ограничена выбранным FPS и производительностью терминала. Смена сетки и FPS кратко приостанавливает воспроизведение для перезапуска FFmpeg с текущего места.
+## Verification
 
-Очередь FFmpeg ограничена четырьмя кадрами. Следующий графический кадр загружается в скрытый буфер. После полной передачи короткое синхронизированное обновление показывает его и удаляет предыдущий. Используются два ID изображений; данные не накапливаются на каждый кадр.
+Rust tests and `tests/terminal_smoke.py` cover:
 
-## 7. Проверка приёмки
+- Decoding and audio-clock pause/seek behavior.
+- Keyboard input, including fragmented escape sequences.
+- Window fitting, resizing, and changes in glyph density.
+- Full-screen quality-4 transfers that keep a complete frame visible.
+- Bounded graphics buffers and cleanup after exit.
+- Paths containing spaces and non-ASCII characters.
+- MP4 picture, audio, duration, and settings snapshots.
+- Silent inputs, odd raster dimensions, and output filename collisions.
+- Cancellation under encoder backpressure, export errors, and playback EOF.
+- Terminal restoration after decoder failures, Ctrl+C, and SIGTERM.
 
-- Видео со звуком воспроизводится, пауза и перемотка управляют тем же источником времени.
-- На паузе не продолжается продвижение кадров; настройки картинки доступны.
-- Изменение качества увеличивает или уменьшает число символов, сохраняя размер видео.
-- Изменение размера окна не завершает приложение и корректно пересчитывает сетку.
-- В полноэкранном графическом режиме при качестве `4` предыдущий кадр остаётся видимым на протяжении всей передачи следующего.
-- Графические буферы ограничены двумя изображениями и освобождаются после выхода.
-- Кириллица и пробелы в пути к файлу поддерживаются.
-- При ошибке FFmpeg, Ctrl-C и SIGTERM терминал восстанавливается.
-- Неверные диапазоны параметров, NaN и управляющие символы в ASCII-наборе отклоняются.
-- MP4 содержит именно ASCII-картинку и исходный звук, воспроизводится как обычное видео и включает весь ролик независимо от позиции просмотра.
-- Изменение настроек просмотра после Ctrl+E не меняет начатую конвертацию.
-- Повторное нажатие не запускает дубликат; отмена работает при заполненной очереди кодировщика и удаляет незавершённый файл.
-- Имена с кириллицей и пробелами, видео без звука, нечётная ширина растеризации, существующие выходные файлы и ошибки экспорта проверены.
+Audio tests use the null output. Real audio playback has been checked on the development machine; there is no hardware compatibility matrix.
 
-Автоматические проверки: Rust-тесты и сценарии `tests/terminal_smoke.py`. Звук в автоматических тестах проверяется через `ao=null`, без динамиков. Реальное воспроизведение подтверждено пользователем на его машине; отдельной аппаратной матрицы аудиоустройств нет.
+## Current limits
 
-## 8. Вне версии 0.1.0
+There are no network inputs, playlists, track selectors, saved presets, GIF export, or Windows support. Ready-made distribution packages and cross-platform release binaries are not provided.
 
-Нет экспорта GIF, сетевых ссылок, плейлистов, выбора аудио- и видеодорожек, постоянного файла настроек, отдельного GUI и готовой упаковки под все дистрибутивы. Декодер выбирает первую видеодорожку без обложки; основной сценарий — файл с одной видеодорожкой.
-
-## 9. Возможные следующие версии
-
-- Проверить Ghostty и WezTerm и добавить запрос возможностей терминала.
-- Сохранять пользовательские настройки и пресеты качества.
-- Подготовить воспроизводимые Linux-релизы с готовыми бинарниками.
-- Добавить экспорт GIF и плейлисты, если они понадобятся.
-
-Исходники распространяются с файлом [MIT LICENSE](../LICENSE).
+Possible follow-up work includes checking additional terminals, capability negotiation, saved settings, playlists, and GIF export.

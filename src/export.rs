@@ -119,7 +119,7 @@ impl Drop for Job {
 
 fn check_cancel(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::Relaxed) {
-        Err("Экспорт отменён".into())
+        Err("Export cancelled".into())
     } else {
         Ok(())
     }
@@ -161,7 +161,7 @@ fn convert(request: &Request, cancel: &AtomicBool, frames: &AtomicU64) -> Result
         }
         frames.fetch_add(1, Ordering::Relaxed);
     }
-    let mut encoder = encoder.ok_or("Нет кадров для экспорта")?;
+    let mut encoder = encoder.ok_or("No frames to export")?;
     encoder.finish(cancel)?;
     check_cancel(cancel)?;
     // Publish only a complete MP4. Persist without clobbering even if another
@@ -188,7 +188,7 @@ fn convert(request: &Request, cancel: &AtomicBool, frames: &AtomicU64) -> Result
             Err(error) => return Err(error.error.into()),
         }
     }
-    Err("Не удалось выбрать свободное имя MP4".into())
+    Err("Could not find an unused MP4 filename".into())
 }
 
 struct Encoder {
@@ -254,7 +254,7 @@ impl Encoder {
             .stderr(Stdio::piped())
             .spawn()?;
         let stdin = child.stdin.take();
-        let stderr = child.stderr.take().ok_or("FFmpeg: нет stderr")?;
+        let stderr = child.stderr.take().ok_or("FFmpeg stderr is unavailable")?;
         let errors = thread::spawn(move || {
             let mut text = String::new();
             for line in BufReader::new(stderr)
@@ -277,7 +277,7 @@ impl Encoder {
         let fd = encoder
             .stdin
             .as_ref()
-            .ok_or("FFmpeg: нет stdin")?
+            .ok_or("FFmpeg stdin is unavailable")?
             .as_raw_fd();
         // SAFETY: fd is a live owned pipe descriptor. Nonblocking writes plus
         // short poll intervals make cancellation work under encoder backpressure.

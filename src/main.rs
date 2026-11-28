@@ -54,7 +54,7 @@ enum RendererMode {
     version,
     subcommand_precedence_over_arg = true,
     subcommand_negates_reqs = true,
-    about = "Видео в ASCII со звуком. Во время просмотра: ? — клавиши, q — выход."
+    about = "ASCII video playback with audio. Press ? for controls, q to quit."
 )]
 struct Args {
     /// Local video file
@@ -150,19 +150,19 @@ fn run(args: Args) -> Result<()> {
         return Ok(());
     }
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        return Err("Нужен интерактивный терминал. Пример: ascii-player video.mp4".into());
+        return Err("An interactive terminal is required. Run: ascii-player video.mp4".into());
     }
     let supports_quality = args.renderer == RendererMode::Kitty
         || (args.renderer == RendererMode::Auto && graphics::supported());
     if args.quality != 1.0 && !supports_quality {
-        return Err("Масштабирование символов поддерживается в Kitty. Запусти в Kitty или используй --quality 1 и уменьши шрифт терминала".into());
+        return Err("Glyph scaling requires Kitty graphics. Use a compatible terminal, or --quality 1 with a smaller terminal font.".into());
     }
-    let video = args.video.ok_or("Укажи видеофайл: ascii video.mp4")?;
+    let video = args.video.ok_or("Specify a video file: ascii video.mp4")?;
     let path = video
         .canonicalize()
-        .map_err(|e| format!("Не удалось открыть {}: {e}", video.display()))?;
+        .map_err(|e| format!("Cannot open {}: {e}", video.display()))?;
     if !path.is_file() {
-        return Err("Укажи обычный видеофайл".into());
+        return Err("The input must be a regular video file".into());
     }
     let info = MediaInfo::probe(&path)?;
     let export_directory = args
@@ -183,7 +183,7 @@ fn run(args: Args) -> Result<()> {
         quality: args.quality,
     };
     eprintln!(
-        "Открываю {}…",
+        "Opening {}...",
         path.file_name().unwrap_or_default().to_string_lossy()
     );
     let mut player = Player::start(
@@ -193,7 +193,7 @@ fn run(args: Args) -> Result<()> {
         settings.muted,
     )?;
     if info.has_audio && player.number("audio-out-params/samplerate")?.is_none() {
-        return Err("Не удалось открыть аудиоустройство. Проверь звук системы или укажи --audio-output pipewire / pulse".into());
+        return Err("Cannot open the audio device. Check system audio or try --audio-output pipewire / pulse.".into());
     }
     let mut terminal = Terminal::enter()?;
     let mut graphics = if settings.quality != 1.0 {
@@ -441,7 +441,9 @@ fn run(args: Args) -> Result<()> {
         if dirty && last_draw.elapsed() >= Duration::from_secs_f64(1.0 / f64::from(settings.fps)) {
             let draw_started = Instant::now();
             if settings.quality != 1.0 && !help {
-                let graphics = graphics.as_mut().ok_or("Нет графического рендера")?;
+                let graphics = graphics
+                    .as_mut()
+                    .ok_or("Graphics renderer is unavailable")?;
                 if clear_before_draw {
                     graphics.invalidate_layout();
                 }
@@ -490,7 +492,7 @@ fn run(args: Args) -> Result<()> {
         eprintln!("{report}");
     }
     eprintln!(
-        "Готово · {rendered} кадров за {:.1} с",
+        "Rendered {rendered} frames in {:.1}s",
         started.elapsed().as_secs_f32()
     );
     Ok(())

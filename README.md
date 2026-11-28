@@ -1,185 +1,157 @@
 # ASCII Player
 
-Терминальный видеоплеер на Rust: ASCII-анимация с исходным звуком, настройками во время просмотра и экспортом в MP4.
+Watch videos as ASCII art in your terminal, with the original audio. Adjust the look while it plays, or press **Ctrl+E** to export an ASCII MP4.
 
-Открой локальный ролик командой `ascii video.mp4`: плеер заменит изображение цветными или монохромными ASCII-символами. Стрелки ↑/↓ меняют детализацию, а Ctrl+E сохраняет самостоятельный MP4 с выбранным оформлением и оригинальным звуком.
+![Bad Apple rendered as ASCII art](assets/preview.png)
 
-**Проверенная конфигурация: Linux + Kitty.** Для других ANSI-терминалов предусмотрен обычный текстовый режим; дополнительные терминалы пока не прошли проверку совместимости.
+*Bad Apple at 1:30, rendered by the player in monochrome at quality 2.*
 
-![ASCII-кадр из badapple.mp4: силуэт с бантом и огнём](assets/preview.png)
+## Getting started
 
-На превью — кадр из `badapple.mp4` на отметке **1:30**, обработанный самим плеером: монохромный режим, качество `2`.
+You'll need Rust and Cargo, FFmpeg (including `ffprobe`), and libmpv. Quality scaling and MP4 export also need fontconfig and a monospace font.
 
-- Чёрно-белый режим, 256 цветов и truecolor.
-- Размер ASCII-сетки, FPS, яркость, контраст, инверсия и набор символов.
-- Регулировка детализации: больше мелких символов при том же размере видео (Kitty graphics).
-- Громкость, отключение звука, пауза и перемотка.
-- Видео на всё окно терминала с сохранением пропорций, без постоянных меню и панелей.
-- Локальные видеофайлы, включая пути с пробелами и кириллицей.
-- Экспорт всего ролика в ASCII MP4 по Ctrl+E, в фоне, с исходным звуком.
-
-[Техническое задание и устройство проекта](docs/SPEC.md) · [Первая публикация на GitHub](docs/GITHUB.md) · [История изменений](CHANGELOG.md) · [Участие в разработке](CONTRIBUTING.md)
-
-## Совместимость
-
-| Окружение | Статус |
-| --- | --- |
-| Linux + Kitty | Основная проверенная конфигурация: текстовый и графический вывод, звук, изменение качества |
-| Linux + Ghostty / WezTerm | Экспериментально: автоопределение графического режима реализовано, но приложение в этих терминалах не тестировалось |
-| Другие ANSI-терминалы Linux | Предусмотрен `--renderer text --quality 1`; детализация ограничена сеткой терминала. Отдельные эмуляторы пока не тестировались |
-| tmux | Автоматически используется текстовый режим; графический режим внутри tmux не заявлен |
-| macOS | Не тестировалось; поддержка не заявлена |
-| Windows | Текущая реализация не поддерживает Windows: используются Unix API терминала |
-
-Kitty graphics — название [протокола](https://sw.kovidgoyal.net/kitty/graphics-protocol/), а не требование использовать только один терминал. Например, [Ghostty](https://ghostty.org/docs/features) реализует этот протокол, но совместимость конкретно этого плеера нужно проверить отдельно. Проверенная версия Kitty — `0.51.1`; минимальная поддерживаемая версия пока не установлена.
-
-## Запуск
-
-Нужны актуальный Rust stable с Cargo, FFmpeg (`ffmpeg` и `ffprobe`) и библиотека libmpv. Для изменения размера символов нужны Kitty, fontconfig и моноширинный шрифт. Проверенная локальная сборка — Rust `1.99.1` на Linux; минимальная версия Rust отдельно не проверялась.
+Install the system dependencies:
 
 ```sh
 # Arch Linux
 sudo pacman -S rust ffmpeg mpv fontconfig ttf-dejavu
 
-# Ubuntu 24.04+ / Debian с пакетом libmpv2
+# Ubuntu 24.04+ / Debian with libmpv2
 sudo apt install ffmpeg libmpv2 fontconfig fonts-dejavu-core
-# Rust/Cargo установи через rustup, если их ещё нет.
+# Install Rust and Cargo separately if needed.
 ```
 
-Из корня клонированного репозитория:
+Build and run:
 
 ```sh
+git clone https://github.com/blablygd-hash/ascii-player.git
+cd ascii-player
 cargo build --release --locked
-./target/release/ascii-player "/путь/к/видео.mp4"
+./target/release/ascii-player video.mp4
 ```
 
-Или без отдельного шага сборки:
-
-```sh
-cargo run --release -- video.mp4 --fps 24 --color truecolor
-```
-
-Установка команды в пользовательскую папку:
+To install the shorter `ascii` command:
 
 ```sh
 mkdir -p ~/.local/bin
 install -m755 target/release/ascii-player ~/.local/bin/ascii-player
 ln -s ascii-player ~/.local/bin/ascii
-# ~/.local/bin должна быть в PATH.
+```
+
+Make sure `~/.local/bin` is in your `PATH`. Then:
+
+```sh
 ascii video.mp4
+ascii video.mp4 --quality 2
 ascii keys
 ```
 
-## Управление
+## Controls
 
-Список клавиш: `ascii keys`. Во время просмотра `?` или `h` открывает и закрывает окно справки. В обычном режиме на экране только видео.
+The video fills the available terminal space and keeps its aspect ratio. Resize the window and the player will adjust. Press `?` for help during playback.
 
-Клавиши указаны для английской раскладки. Большие буквы вводятся с Shift.
-
-| Клавиши | Действие |
+| Key | Action |
 | --- | --- |
-| `Space` | Пауза / воспроизведение |
-| `←` / `→` | Назад / вперёд на 5 секунд |
-| `↑` / `↓` | Качество выше / ниже: больше мелких / меньше крупных символов |
-| `0` | С начала |
-| `+` / `-` | Громкость, шаг 5%, диапазон 0–100% |
-| `m` | Включить / выключить звук |
-| `Ctrl+E` | Экспортировать весь ролик в ASCII MP4 с текущими настройками |
-| `Ctrl+X` | Отменить текущий экспорт |
-| `[` / `]` | Число колонок, шаг 10, диапазон 20–500 |
-| `a` | Вернуться к автоматическому масштабу на всё окно |
-| `,` / `.` | FPS, шаг 5, диапазон 5–60 |
-| `b` / `B` | Яркость меньше / больше |
-| `n` / `N` | Контраст меньше / больше |
-| `c` | Mono → 256 цветов → truecolor |
-| `g` | Следующий набор символов |
-| `i` | Инверсия плотности символов |
-| `r` | Сброс яркости, контраста, инверсии и набора символов |
-| `?` / `h` | Справка |
-| `q` / `Ctrl-C` | Выход |
+| Space | Pause / resume |
+| Left / Right | Seek back / forward 5 seconds |
+| Up / Down | Increase / decrease glyph density |
+| `0` | Restart from the beginning |
+| `+` / `-` | Adjust volume |
+| `m` | Mute / unmute |
+| Ctrl+E | Export the whole video as ASCII MP4 |
+| Ctrl+X | Cancel the export |
+| `[` / `]` | Decrease / increase the column limit |
+| `a` | Remove the column limit and fit the window |
+| `,` / `.` | Decrease / increase FPS |
+| `b` / `B` | Decrease / increase brightness |
+| `n` / `N` | Decrease / increase contrast |
+| `c` | Cycle monochrome, 256 colors, and truecolor |
+| `g` | Cycle character sets |
+| `i` | Invert glyph density |
+| `r` | Reset brightness, contrast, inversion, and character set |
+| `?` / `h` | Show / hide help |
+| `q` / Ctrl+C | Quit |
 
-По умолчанию плеер занимает максимально доступную площадь окна, центрируя картинку и сохраняя пропорции с учётом формы символов. При изменении размера терминала картинка автоматически увеличивается или уменьшается. При несовпадении пропорций остаются свободные поля.
+Letter shortcuts use the English keyboard layout; uppercase letters require Shift.
 
-`--width` или `[` / `]` задают ручную верхнюю границу числа колонок. `a` убирает эту границу и возвращает автомасштаб. Физический размер шрифта меняется в настройках терминала.
+## Quality
 
-## Качество
+`--quality` ranges from `0.5` to `4`, with a default of `1`. Up and Down change it in steps of `0.25`.
+
+At quality `2`, the player uses roughly twice as many columns and rows: four times as many characters, each half the size. The video keeps the same size in the window. Changing quality clears any manual `--width` limit.
+
+Quality `1` uses ordinary terminal text. Other values render ASCII glyphs into an image and display it through Kitty graphics. The terminal's font settings stay as they are. The renderer uses the system monospace font, or a TTF/OTF file supplied with `--font`.
 
 ```sh
-ascii video.mp4 --quality 2
+ascii video.mp4 --quality 2 --fps 30
+ascii video.mp4 --color mono --width 90
+ascii video.mp4 --brightness 0.1 --contrast 1.3
+ascii video.mp4 --chars ' .:-=+*#%@' --invert
+ascii video.mp4 --quality 1.5 --font /path/to/monospace.ttf
 ```
 
-Во время просмотра `↑` повышает плотность ASCII-символов, а `↓` понижает. Шаг — `0.25`, диапазон — `0.5–4`. Значение `2` даёт примерно вдвое больше колонок и строк (вчетверо больше символов), сами символы становятся вдвое меньше. Размер видео в окне остаётся прежним. Стрелки качества также снимают ручное ограничение `--width`.
+For custom character sets, put the darkest character first and the brightest last. A leading space is useful for black areas. `--cell-aspect` adjusts the character width-to-height ratio; the default is `0.5`.
 
-Обычный текст ограничен сеткой терминала. Поэтому при качестве, отличном от `1`, плеер рисует кадр из ASCII-глифов в изображение и показывает его через Kitty graphics. Это именно ASCII-рендер, а не вывод исходного видео. Настройки шрифта терминала не меняются. Для растеризации используется системный моноширинный шрифт через `fc-match` или TTF/OTF из `--font`.
+Higher quality takes more processing time. If playback slows down, lower the quality or FPS. Frames are capped at 2400x1600 pixels, and the virtual character grid at 4096 columns and rows.
 
-Графический вывод использует два буфера. Следующий кадр загружается скрытым, пока предыдущий остаётся на экране; затем короткое синхронизированное обновление показывает новый кадр и освобождает старый. Большие полноэкранные кадры передаются частями без промежуточного пустого экрана. При изменении качества или размера окна старый кадр сохраняется до готовности замены.
+## Exporting MP4
 
-Плеер пробует автоматически включать графический режим в Kitty, Ghostty и WezTerm по переменным окружения. Это не запрос возможностей терминала; проверенная конфигурация — Kitty, остальные пока экспериментальные. Для принудительного включения: `--renderer kitty`; для обычного текстового вывода: `--renderer text --quality 1`. В других терминалах можно уменьшить их шрифт штатными клавишами: плеер увидит большую сетку и подстроится. Через tmux графический режим автоматически не включается.
+Set up the picture, then press **Ctrl+E**. The player converts the entire source file from the beginning in the background. You can keep watching.
 
-Высокая детализация увеличивает нагрузку: при замедлении уменьши FPS или качество. Рендер ограничен 2400×1600 пикселями, а виртуальная ASCII-сетка — 4096 колонками/строками; выше физического разрешения окна новые детали всё равно не видны.
+Output goes into `ascii-exports` next to the input file. For example, `video.mp4` becomes `ascii-exports/video.ascii.mp4`. Further exports get numbered filenames.
 
-## Экспорт MP4
-
-1. Открой видео, выбери качество, цвет, яркость, контраст и размер окна.
-2. Нажми **Ctrl+E**. Весь ролик с начала будет конвертироваться в фоне; просмотр и клавиши останутся доступны.
-3. Готовый файл появится в `ascii-exports` рядом с исходником: `имя.ascii.mp4`. При повторении выбирается свободное имя `имя.ascii-2.mp4` и далее.
-
-Прогресс виден в заголовке окна и в справке `?`. После завершения там появится путь к MP4; полный путь также печатается при закрытии плеера. **Ctrl+X** отменяет экспорт и удаляет незавершённый файл. Одновременно выполняется одна конвертация.
+To choose another folder:
 
 ```sh
 ascii video.mp4 --quality 2 --export-dir ~/Videos/ASCII
-# Во время просмотра нажми Ctrl+E.
+# Press Ctrl+E during playback.
 ```
 
-Настройки картинки, число символов, FPS и разрешение фиксируются в момент нажатия. Дальнейшие изменения просмотра не меняют запущенный экспорт. Паузы, перемотки, справка и панели в файл не записываются; сохраняется самостоятельное видео, которое можно открыть обычным MP4-плеером.
+The export uses the picture settings, character grid, FPS, and output size captured when you press Ctrl+E. Later changes to playback won't affect it. Only one export runs at a time.
 
-Видео кодируется в H.264 (`libx264`), исходная первая аудиодорожка — в AAC. Громкость и mute просмотра не меняют звук экспортируемого файла. Для файлов без аудио получается MP4 без звуковой дорожки. FFmpeg должен содержать кодировщики `libx264` и `aac`.
+Progress appears in the window title and the `?` help screen. **Ctrl+X** cancels the export and removes its temporary file. If playback reaches the end first, the player waits for the export to finish. Quitting the player cancels an unfinished export.
 
-Используется тот же ASCII-растеризатор, что в графическом режиме Kitty. При обычном текстовом выводе шрифт MP4 берётся из `--font` или системного `monospace` и может отличаться от шрифта самого терминала. Экспорт не требует графического протокола терминала.
+The file contains H.264 video and the first source audio track encoded as AAC. Playback volume and mute don't affect the exported audio. Silent inputs produce silent MP4s. FFmpeg must include the `libx264` and `aac` encoders.
 
-Если исходный ролик закончился раньше конвертации, окно остаётся открытым до её завершения. `q`, Ctrl+C или закрытие плеера отменяют незавершённый экспорт. Ошибка конвертации показывается в заголовке/справке и не завершает просмотр. Высокое качество требует дополнительного времени и ресурсов.
+Export uses the same glyph rasterizer as the Kitty graphics renderer. In text mode, the export font comes from `--font` or the system monospace font, so it may look different from the terminal's own font. The exported file plays in a regular MP4 player.
 
-## Параметры
+## Terminal support
 
-```sh
-ascii-player video.mp4 --color mono --width 90 --fps 30
-ascii-player video.mp4 --brightness 0.10 --contrast 1.3 --volume 45
-ascii-player video.mp4 --chars ' .:-=+*#%@' --invert
-ascii-player video.mp4 --mute --cell-aspect 0.5
-ascii video.mp4 --quality 2 --fps 30
-ascii video.mp4 --quality 1.5 --font /path/to/monospace.ttf
-ascii-player --help
-```
+**Linux with Kitty is the tested setup.**
 
-`--chars` задаёт от 2 до 128 печатных ASCII-символов от тёмного к светлому. Начальный пробел важен. `--cell-aspect` — отношение ширины символа к его высоте, по умолчанию `0.5`; помогает исправить пропорции для другого шрифта.
+| Environment | Status |
+| --- | --- |
+| Linux + Kitty | Text and graphics rendering, audio, and quality controls tested |
+| Linux + Ghostty / WezTerm | Detected automatically; experimental and not tested with this player |
+| Other Linux ANSI terminals | Use `--renderer text --quality 1`; detail is limited by the terminal grid |
+| tmux | Automatic graphics rendering is disabled; use text mode |
+| macOS | Untested |
+| Windows | Unsupported; the current code uses Unix terminal APIs |
 
-Если звук не запускается, проверь звуковую систему и попробуй `--audio-output pipewire` или `--audio-output pulse`. `--audio-output null` используется для проверки без вывода звука. Видео без аудиодорожки тоже воспроизводится.
+Graphics detection uses environment variables rather than a capability query. `--renderer kitty` forces graphics mode in a compatible terminal. In text mode, reducing the terminal's font size gives the player a larger grid to work with.
 
-## Как это работает
+For audio output problems, try `--audio-output pipewire` or `--audio-output pulse`. Use `ascii --help` for all options.
+
+## How it works
+
+FFprobe reads the file's metadata. FFmpeg decodes small RGB frames, and Rust maps their brightness to ASCII characters while retaining their colors. libmpv plays the audio and provides the playback clock; overdue video frames are skipped to keep up.
 
 ```mermaid
 flowchart LR
-    V[Локальное видео] --> D[FFmpeg: RGB-кадры]
-    D --> R[Rust: яркость, цвет и ASCII-глифы]
-    R --> T[ANSI-текст или Kitty graphics]
-    V --> A[libmpv: звук и часы просмотра]
-    A --> S[Аудиоустройство]
-    A -->|время просмотра| T
-    R --> E[Фоновый экспорт: H.264 MP4]
-    V -->|исходная аудиодорожка в AAC| E
+    V[Video file] --> D[FFmpeg decoder]
+    D --> R[ASCII renderer]
+    R --> T[ANSI text or Kitty graphics]
+    V --> A[libmpv audio and clock]
+    A -->|playback time| T
+    R --> E[Background MP4 export]
+    V -->|source audio| E
 ```
 
-FFprobe читает параметры файла. FFmpeg декодирует видео в уменьшенные RGB-кадры; Rust переводит яркость пикселей в плотность ASCII-символов и выводит ANSI-последовательности. Цвет и тон меняются без перезапуска декодера.
+The graphics renderer uploads each new frame into a hidden buffer, then swaps it with the displayed frame in a short synchronized update. The previous frame stays visible during large transfers.
 
-Экспорт использует отдельную фоновую задачу с тем же ASCII-растеризатором. Она обрабатывает весь исходник с начала, фиксирует выбранные настройки и передаёт готовые RGB-кадры в FFmpeg для записи MP4. Поэтому просмотр можно продолжать, а его паузы и перемотки не попадают в сохранённый ролик.
+Export runs its own decoder and uses the same ASCII rasterizer. FFmpeg encodes the result, so playback pauses, seeks, and help screens stay out of the saved video.
 
-libmpv загружается динамически и воспроизводит оригинальную аудиодорожку. Плеер сверяет кадры с её временем воспроизведения, пропуская отставшие кадры. Пауза и перемотка управляют тем же источником времени. Смена размера и FPS кратко приостанавливает воспроизведение для перезапуска декодера с текущей позиции. libmpv использует невидимый видеовыход, чтобы поддерживать время и для файлов без звука.
-
-Очередь декодера ограничена четырьмя кадрами: видео целиком в память не загружается. При выходе восстанавливаются режим терминала и курсор, завершается FFmpeg. Обрабатываются обычный выход, ошибки, Ctrl-C, SIGTERM и SIGHUP.
-
-Ограничения первой версии: локальные файлы с известной длительностью, один файл за запуск, без экспорта GIF и сохранения настроек. Декодер выбирает первую видеодорожку без обложки; для обычных файлов с одной видеодорожкой. Точность ASCII-кадра ограничена выбранным FPS и скоростью терминала. На медленном терминале уменьши ширину, FPS или переключись на mono.
-
-## Разработка и проверки
+## Development
 
 ```sh
 cargo fmt --check
@@ -189,10 +161,10 @@ cargo build --release --locked
 python3 tests/terminal_smoke.py
 ```
 
-Тесты создают синтетические видео. Проверяются реальные декодирование и libmpv, пауза, перемотка, громкость, EOF, видео без звука, клавиши и изменение размера в псевдотерминале, восстановление терминала после ошибок и сигналов. Отдельная проверка полноэкранного вывода при качестве 4× следит, чтобы во время передачи больших кадров не исчезало готовое изображение и использовалось не больше двух графических буферов. Для тестов используется `ao=null`, поэтому тестовый тон не играет через динамики.
+Tests cover decoding, audio timing, keyboard controls, resizing, frame presentation, MP4 export, cancellation, and cleanup after errors. Audio tests use `ao=null` and don't play through the speakers.
 
-Документация используемых API: [FFmpeg](https://ffmpeg.org/ffmpeg.html), [libmpv client API](https://github.com/mpv-player/mpv/blob/master/include/mpv/client.h).
+See the [technical specification](docs/SPEC.md), [contributing guide](CONTRIBUTING.md), and [changelog](CHANGELOG.md).
 
-Вывод кадров повышенной детализации: [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/).
+## License
 
-Лицензия: MIT.
+[MIT](LICENSE).
