@@ -1,0 +1,210 @@
+use crate::ColorMode;
+use std::io::{self, Write};
+
+pub const RAMPS: [&str; 4] = [
+    " .:-=+*#%@",
+    " .'`^\",:;Il!i~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$",
+    " .oO@",
+    " 01",
+];
+
+pub const KEYS: [&str; 14] = [
+    "PLAYBACK HOTKEYS  (? / h: open or close help)",
+    "Space: pause / play     Left / Right: seek 5s     0: restart",
+    "+ / -: volume    m: mute    q / Ctrl-C: quit",
+    "Ctrl-E: export whole video to ASCII MP4    Ctrl-X: cancel export",
+    "Up / Down: quality (more smaller / fewer bigger glyphs; Kitty)",
+    "[ / ]: fewer / more columns    a: auto-fit the entire window",
+    ", / .: FPS down / up (5-60)",
+    "b / B: brightness down / up",
+    "n / N: contrast down / up",
+    "c: mono / 256 colors / truecolor",
+    "g: glyph ramp    i: invert    r: reset tone / ramp",
+    "Video auto-fits the window, preserving its aspect ratio.",
+    "Resize the terminal to resize the video. Use English keyboard layout.",
+    "Show this list from the shell: ascii keys",
+];
+
+#[derive(Clone)]
+pub struct Settings {
+    pub width: Option<u16>,
+    pub fps: u16,
+    pub color: ColorMode,
+    pub brightness: f32,
+    pub contrast: f32,
+    pub volume: u16,
+    pub muted: bool,
+    pub invert: bool,
+    pub ramp: usize,
+    pub custom_ramp: Option<String>,
+    pub cell_aspect: f32,
+    pub quality: f32,
+}
+
+pub fn quality_grid((cols, rows): (u16, u16), quality: f32) -> (u16, u16) {
+    let scale = |n| (f32::from(n) * quality).round().clamp(1.0, 4096.0) as u16;
+    (scale(cols), scale(rows))
+}
+
+pub fn dimensions(
+    (cols, rows): (u16, u16),
+    requested: Option<u16>,
+    aspect: f64,
+    cell_aspect: f32,
+) -> (u16, u16) {
+    let max_w = requested.unwrap_or(cols).min(cols).max(1);
+    let max_h = rows.max(1);
+    let rows_per_col = f64::from(cell_aspect) / aspect;
+    let width = f64::from(max_w)
+        .min(f64::from(max_h) / rows_per_col)
+        .floor()
+        .max(1.0) as u16;
+    let height = (f64::from(width) * rows_per_col).round().max(1.0) as u16;
+    (width.min(max_w), height.min(max_h))
+}
+
+pub(crate) fn adjusted(value: u8, settings: &Settings) -> u8 {
+    (((f32::from(value) / 255.0 - 0.5) * settings.contrast + 0.5 + settings.brightness)
+        .clamp(0.0, 1.0)
+        * 255.0)
+        .round() as u8
+}
+
+pub(crate) fn glyph(rgb: [u8; 3], ramp: &[u8], invert: bool) -> u8 {
+    let luminance =
+        (u32::from(rgb[0]) * 2126 + u32::from(rgb[1]) * 7152 + u32::from(rgb[2]) * 722) / 10000;
+    let level = if invert { 255 - luminance } else { luminance };
+    ramp[level as usize * (ramp.len() - 1) / 255]
+}
+
+fn line(out: &mut impl Write, row: u16, text: &str, width: u16) -> io::Result<()> {
+    write!(out, "\x1b[{};1H\x1b[0m\x1b[40m\x1b[38;5;250m", row + 1)?;
+    for c in text.chars().take(usize::from(width.saturating_sub(1))) {
+        write!(out, "{c}")?;
+    }
+    write!(out, "\x1b[K")
+}
+
+pub fn quality_notice(out: &mut impl Write, (cols, rows): (u16, u16)) -> io::Result<()> {
+    line(
+        out,
+        rows.saturating_sub(1),
+        "Quality scaling needs Kitty. Otherwise shrink the terminal font.",
+        cols,
+    )
+}
+
+pub fn export_status(out: &mut impl Write, (cols, rows): (u16, u16), text: &str) -> io::Result<()> {
+    line(out, rows.saturating_sub(1), text, cols)
+}
+
+pub fn draw(
+    out: &mut impl Write,
+    pixels: &[u8],
+    (width, height): (u16, u16),
+    (cols, rows): (u16, u16),
+    settings: &Settings,
+    help: bool,
+) -> io::Result<()> {
+    // One buffered write per frame; reuse equal colors within each row.
+    let mut buf = Vec::with_capacity(pixels.len() * 7 + 2000);
+    let left = cols.saturating_sub(width) / 2;
+    let top = rows.saturating_sub(height) / 2;
+    let ramp = settings
+        .custom_ramp
+        .as_deref()
+        .unwrap_or(RAMPS[settings.ramp])
+        .as_bytes();
+    if help {
+        for (row, text) in KEYS.iter().take(usize::from(rows)).enumerate() {
+            line(&mut buf, row as u16, text, cols)?;
+        }
+    } else {
+        for y in 0..height {
+            write!(buf, "\x1b[{};{}H", top + y + 1, left + 1)?;
+            let mut last = None;
+            for x in 0..width {
+                let offset = (usize::from(y) * usize::from(width) + usize::from(x)) * 3;
+                let rgb = [
+                    adjusted(pixels[offset], settings),
+                    adjusted(pixels[offset + 1], settings),
+                    adjusted(pixels[offset + 2], settings),
+                ];
+                match settings.color {
+                    ColorMode::Truecolor => {
+                        // Quantize slightly to reduce escape sequences and terminal work.
+                        let color = rgb.map(|v| v / 8 * 8);
+                        if last != Some(color) {
+                            write!(buf, "\x1b[38;2;{};{};{}m", color[0], color[1], color[2])?;
+                            last = Some(color);
+                        }
+                    }
+                    ColorMode::Ansi => {
+                        let color = rgb.map(|v| (u16::from(v) * 5 / 255) as u8);
+                        if last != Some(color) {
+                            write!(
+                                buf,
+                                "\x1b[38;5;{}m",
+                                16 + u16::from(color[0]) * 36
+                                    + u16::from(color[1]) * 6
+                                    + u16::from(color[2])
+                            )?;
+                            last = Some(color);
+                        }
+                    }
+                    ColorMode::Mono => {
+                        if last.is_none() {
+                            write!(buf, "\x1b[97m")?;
+                            last = Some([255; 3]);
+                        }
+                    }
+                }
+                buf.push(glyph(rgb, ramp, settings.invert));
+            }
+        }
+    }
+    out.write_all(&buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn aspect_ratio_fits_wide_portrait_and_tiny_terminals() {
+        for aspect in [16.0 / 9.0, 9.0 / 16.0, 4.0, 0.2] {
+            for size in [(120, 40), (40, 10), (1, 1), (500, 100)] {
+                let (w, h) = dimensions(size, None, aspect, 0.5);
+                assert!(w >= 1 && w <= size.0.max(1));
+                assert!(h >= 1 && h <= size.1.max(1));
+                if w > 5 && h > 5 {
+                    assert!((f64::from(h) - f64::from(w) * 0.5 / aspect).abs() <= 1.0);
+                }
+            }
+        }
+    }
+    #[test]
+    fn full_window_has_no_reserved_rows_or_default_column_limit() {
+        assert_eq!(dimensions((160, 45), None, 16.0 / 9.0, 0.5), (160, 45));
+        assert_eq!(dimensions((320, 90), None, 16.0 / 9.0, 0.5), (320, 90));
+        assert_eq!(dimensions((320, 90), Some(80), 16.0 / 9.0, 0.5), (80, 23));
+    }
+    #[test]
+    fn quality_increases_glyph_count_in_both_axes() {
+        let regular = dimensions(quality_grid((160, 45), 1.0), None, 16.0 / 9.0, 0.5);
+        let high = dimensions(quality_grid((160, 45), 2.0), None, 16.0 / 9.0, 0.5);
+        assert_eq!(regular, (160, 45));
+        assert_eq!(high, (320, 90));
+        assert_eq!(
+            u32::from(high.0) * u32::from(high.1),
+            4 * u32::from(regular.0) * u32::from(regular.1)
+        );
+        assert_eq!(quality_grid((160, 45), 0.5), (80, 23));
+    }
+    #[test]
+    fn luminance_endpoints_and_inversion() {
+        assert_eq!(glyph([0; 3], b" .@", false), b' ');
+        assert_eq!(glyph([255; 3], b" .@", false), b'@');
+        assert_eq!(glyph([0; 3], b" .@", true), b'@');
+        assert_eq!(glyph([0, 255, 0], b"0123456789", false), b'6');
+    }
+}

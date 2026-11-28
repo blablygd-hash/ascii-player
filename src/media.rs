@@ -1,0 +1,299 @@
+use crate::Result;
+use serde_json::Value;
+use std::{
+    io::{self, BufRead, BufReader, Read},
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::mpsc::{self, Receiver, TryRecvError},
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+pub struct MediaInfo {
+    pub aspect: f64,
+    pub duration: f64,
+    pub has_audio: bool,
+}
+
+impl MediaInfo {
+    pub fn probe(path: &Path) -> Result<Self> {
+        let output = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_streams",
+                "-show_format",
+                "-of",
+                "json",
+            ])
+            .arg(path)
+            .output()
+            .map_err(|e| format!("Нужен ffprobe (пакет ffmpeg): {e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "Не удалось прочитать видео: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )
+            .into());
+        }
+        let data: Value = serde_json::from_slice(&output.stdout)?;
+        let streams = data["streams"].as_array().ok_or("ffprobe: нет потоков")?;
+        let video = streams
+            .iter()
+            .find(|s| s["codec_type"] == "video" && s["disposition"]["attached_pic"] != 1)
+            .ok_or("В файле нет видеодорожки")?;
+        let width = video["width"].as_f64().ok_or("Неизвестная ширина видео")?;
+        let height = video["height"]
+            .as_f64()
+            .filter(|v| *v > 0.0)
+            .ok_or("Неизвестная высота видео")?;
+        let sar = video["sample_aspect_ratio"]
+            .as_str()
+            .and_then(|s| s.split_once(':'))
+            .and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?)))
+            .filter(|(a, b)| *a > 0.0 && *b > 0.0)
+            .map_or(1.0, |(a, b)| a / b);
+        let mut aspect = width * sar / height;
+        let rotated = video["side_data_list"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s["rotation"].as_i64())
+            .any(|r| r.abs() % 180 == 90);
+        if rotated {
+            aspect = 1.0 / aspect;
+        }
+        let duration = data["format"]["duration"].as_str().or(video["duration"].as_str())
+            .and_then(|s| s.parse::<f64>().ok()).filter(|n| n.is_finite() && *n > 0.0)
+            .ok_or("Неизвестная длительность видео; первая версия поддерживает локальные файлы с длительностью")?;
+        Ok(Self {
+            aspect,
+            duration,
+            has_audio: streams.iter().any(|s| s["codec_type"] == "audio"),
+        })
+    }
+}
+
+/// Always reap child processes, including startup failures and decoder restarts.
+struct Process(Child);
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+pub struct Frame {
+    pub time: f64,
+    pub pixels: Vec<u8>,
+}
+
+pub struct Decoder {
+    process: Process,
+    frames: Option<Receiver<Frame>>,
+    reader: Option<JoinHandle<io::Result<()>>>,
+    errors: Option<JoinHandle<String>>,
+    ended: bool,
+}
+
+impl Decoder {
+    pub fn start(path: &Path, start: f64, (cols, rows): (u16, u16), fps: u16) -> Result<Self> {
+        let mut process = Process(
+            Command::new("ffmpeg")
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-nostdin",
+                    "-threads",
+                    "2",
+                    "-ss",
+                ])
+                .arg(format!("{start:.6}"))
+                .arg("-i")
+                .arg(path)
+                .args(["-map", "0:V:0", "-an", "-sn", "-dn", "-vf"])
+                .arg(format!("fps={fps},scale={cols}:{rows}:flags=area"))
+                .args([
+                    "-pix_fmt", "rgb24", "-f", "rawvideo", "-threads", "1", "pipe:1",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("Нужен ffmpeg: {e}"))?,
+        );
+        let mut stdout = process.0.stdout.take().ok_or("Нет stdout ffmpeg")?;
+        let stderr = process.0.stderr.take().ok_or("Нет stderr ffmpeg")?;
+        let (tx, rx) = mpsc::sync_channel(4);
+        let length = usize::from(cols) * usize::from(rows) * 3;
+        let reader = thread::spawn(move || {
+            let mut index = 0_u64;
+            loop {
+                let mut pixels = vec![0; length];
+                match stdout.read_exact(&mut pixels) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+                    Err(e) => return Err(e),
+                }
+                let frame = Frame {
+                    time: start + index as f64 / f64::from(fps),
+                    pixels,
+                };
+                if tx.send(frame).is_err() {
+                    return Ok(());
+                }
+                index += 1;
+            }
+        });
+        let errors = thread::spawn(move || {
+            let mut text = String::new();
+            // Continue draining stderr but keep only a bounded diagnostic tail.
+            for line in BufReader::new(stderr)
+                .lines()
+                .map_while(std::result::Result::ok)
+            {
+                if text.len() > 8192 {
+                    text.clear();
+                }
+                text.push_str(&line);
+                text.push('\n');
+            }
+            text
+        });
+        Ok(Self {
+            process,
+            frames: Some(rx),
+            reader: Some(reader),
+            errors: Some(errors),
+            ended: false,
+        })
+    }
+
+    pub fn first(&mut self) -> Result<Frame> {
+        match self
+            .frames
+            .as_ref()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(15))
+        {
+            Ok(frame) => Ok(frame),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                Err("FFmpeg не выдал первый кадр за 15 секунд".into())
+            }
+            Err(_) => {
+                self.finish()?;
+                Err("FFmpeg не выдал видеокадров".into())
+            }
+        }
+    }
+
+    pub fn try_frame(&mut self) -> Result<Option<Frame>> {
+        if self.ended {
+            return Ok(None);
+        }
+        match self.frames.as_ref().unwrap().try_recv() {
+            Ok(frame) => Ok(Some(frame)),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => {
+                self.finish()?;
+                Ok(None)
+            }
+        }
+    }
+
+    pub fn ended(&self) -> bool {
+        self.ended
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        self.ended = true;
+        let status = self.process.0.wait()?;
+        if let Some(reader) = self.reader.take() {
+            reader.join().map_err(|_| "FFmpeg reader panicked")??;
+        }
+        let errors = self
+            .errors
+            .take()
+            .map(|h| h.join().unwrap_or_default())
+            .unwrap_or_default();
+        if !status.success() {
+            return Err(format!("FFmpeg: {}", errors.trim()).into());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        // Disconnect first: a producer blocked on a full channel can then exit.
+        self.frames.take();
+        let _ = self.process.0.kill();
+        let _ = self.process.0.wait();
+        if let Some(h) = self.reader.take() {
+            let _ = h.join();
+        }
+        if let Some(h) = self.errors.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::Player;
+
+    #[test]
+    fn decode_and_audio_clock_with_real_media() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let video = dir.path().join("тест video.mp4");
+        let status = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=160x90:rate=12",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000",
+                "-t",
+                "2",
+                "-c:v",
+                "mpeg4",
+                "-c:a",
+                "aac",
+                "-shortest",
+            ])
+            .arg(&video)
+            .status()?;
+        assert!(status.success());
+        let info = MediaInfo::probe(&video)?;
+        assert!(info.has_audio);
+        assert!((info.aspect - 16.0 / 9.0).abs() < 0.01);
+        let mut decoder = Decoder::start(&video, 0.0, (40, 12), 12)?;
+        let frame = decoder.first()?;
+        assert_eq!(frame.pixels.len(), 40 * 12 * 3);
+        assert!(frame.pixels.iter().any(|p| *p > 0));
+        // ao=null validates timing and the audio backend without playing test tones to the user.
+        let mut player = Player::start(&video, Some("null"), 40, false)?;
+        player.set("pause", false)?;
+        thread::sleep(Duration::from_millis(250));
+        let before = player.position()?.unwrap();
+        assert!(before > 0.0);
+        player.set("pause", true)?;
+        thread::sleep(Duration::from_millis(100));
+        assert!((player.position()?.unwrap() - before).abs() < 0.1);
+        player.seek(1.0)?;
+        assert!((player.position()?.unwrap() - 1.0).abs() < 0.15);
+        player.set("volume", 55)?;
+        assert_eq!(player.number("volume")?, Some(55.0));
+        player.set("mute", true)?;
+        assert!(player.flag("mute")?);
+        drop(decoder); // full bounded queue must not deadlock on shutdown
+        Ok(())
+    }
+}

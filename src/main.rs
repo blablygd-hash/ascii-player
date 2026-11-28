@@ -1,0 +1,521 @@
+mod audio;
+mod export;
+mod graphics;
+mod media;
+mod render;
+mod terminal;
+
+use audio::Player;
+use clap::{Parser, Subcommand, ValueEnum};
+use media::{Decoder, MediaInfo};
+use render::{Settings, dimensions, quality_grid};
+use std::{
+    error::Error,
+    io::{self, IsTerminal, Write},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+use terminal::{Key, Terminal};
+
+type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq)]
+pub enum ColorMode {
+    Mono,
+    Ansi,
+    Truecolor,
+}
+
+impl ColorMode {
+    fn next(self) -> Self {
+        match self {
+            Self::Mono => Self::Ansi,
+            Self::Ansi => Self::Truecolor,
+            Self::Truecolor => Self::Mono,
+        }
+    }
+}
+
+#[derive(Subcommand, Debug)]
+enum Action {
+    /// Show playback hotkeys without opening a video
+    Keys,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
+enum RendererMode {
+    Auto,
+    Text,
+    Kitty,
+}
+
+#[derive(Parser, Debug)]
+#[command(
+    version,
+    subcommand_precedence_over_arg = true,
+    subcommand_negates_reqs = true,
+    about = "Видео в ASCII со звуком. Во время просмотра: ? — клавиши, q — выход."
+)]
+struct Args {
+    /// Local video file
+    #[arg(required = true)]
+    video: Option<PathBuf>,
+    #[command(subcommand)]
+    action: Option<Action>,
+    /// Optional ASCII column limit (default: fit the entire terminal)
+    #[arg(short = 'w', long, value_parser = clap::value_parser!(u16).range(20..=500))]
+    width: Option<u16>,
+    /// ASCII density: 2 gives twice as many columns/rows and half-size glyphs
+    #[arg(long, default_value_t = 1.0, value_parser = quality)]
+    quality: f32,
+    /// Quality scaling uses Kitty graphics; text forces ordinary terminal text
+    #[arg(long, value_enum, default_value = "auto")]
+    renderer: RendererMode,
+    /// Monospace TTF/OTF for quality scaling (default: system monospace font)
+    #[arg(long)]
+    font: Option<PathBuf>,
+    /// MP4 export folder (default: ascii-exports next to the input file)
+    #[arg(long)]
+    export_dir: Option<PathBuf>,
+    /// Rendered frames per second
+    #[arg(short = 'f', long, default_value_t = 24, value_parser = clap::value_parser!(u16).range(5..=60))]
+    fps: u16,
+    #[arg(short = 'c', long, value_enum, default_value = "truecolor")]
+    color: ColorMode,
+    /// Brightness, -1 to 1
+    #[arg(long, default_value_t = 0.0, allow_hyphen_values = true, value_parser = brightness)]
+    brightness: f32,
+    /// Contrast, 0.1 to 3
+    #[arg(long, default_value_t = 1.0, value_parser = contrast)]
+    contrast: f32,
+    /// Volume, 0 to 100 percent
+    #[arg(short = 'v', long, default_value_t = 70, value_parser = clap::value_parser!(u16).range(0..=100))]
+    volume: u16,
+    /// Start muted (m toggles mute)
+    #[arg(long)]
+    mute: bool,
+    #[arg(long)]
+    invert: bool,
+    /// Glyph ramp, ordered from dark to light (printable ASCII only)
+    #[arg(long, value_parser = ramp)]
+    chars: Option<String>,
+    /// Terminal cell width/height ratio
+    #[arg(long, default_value_t = 0.5, value_parser = cell_aspect)]
+    cell_aspect: f32,
+    /// mpv audio output, e.g. pipewire, pulse, null (default: auto)
+    #[arg(long)]
+    audio_output: Option<String>,
+}
+
+fn bounded(value: &str, min: f32, max: f32) -> std::result::Result<f32, String> {
+    let n = value
+        .parse::<f32>()
+        .map_err(|_| "Expected a number".to_string())?;
+    if n.is_finite() && (min..=max).contains(&n) {
+        Ok(n)
+    } else {
+        Err(format!("Expected a finite value between {min} and {max}"))
+    }
+}
+fn brightness(s: &str) -> std::result::Result<f32, String> {
+    bounded(s, -1.0, 1.0)
+}
+fn contrast(s: &str) -> std::result::Result<f32, String> {
+    bounded(s, 0.1, 3.0)
+}
+fn cell_aspect(s: &str) -> std::result::Result<f32, String> {
+    bounded(s, 0.2, 1.2)
+}
+fn quality(s: &str) -> std::result::Result<f32, String> {
+    bounded(s, 0.5, 4.0)
+}
+fn ramp(s: &str) -> std::result::Result<String, String> {
+    if (2..=128).contains(&s.len()) && s.bytes().all(|c| (32..=126).contains(&c)) {
+        Ok(s.into())
+    } else {
+        Err("Use 2–128 printable ASCII characters, dark to light".into())
+    }
+}
+
+fn main() {
+    if let Err(e) = run(Args::parse()) {
+        eprintln!("ascii-player: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn run(args: Args) -> Result<()> {
+    if matches!(args.action, Some(Action::Keys)) {
+        println!("{}", render::KEYS.join("\n"));
+        return Ok(());
+    }
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err("Нужен интерактивный терминал. Пример: ascii-player video.mp4".into());
+    }
+    let supports_quality = args.renderer == RendererMode::Kitty
+        || (args.renderer == RendererMode::Auto && graphics::supported());
+    if args.quality != 1.0 && !supports_quality {
+        return Err("Масштабирование символов поддерживается в Kitty. Запусти в Kitty или используй --quality 1 и уменьши шрифт терминала".into());
+    }
+    let video = args.video.ok_or("Укажи видеофайл: ascii video.mp4")?;
+    let path = video
+        .canonicalize()
+        .map_err(|e| format!("Не удалось открыть {}: {e}", video.display()))?;
+    if !path.is_file() {
+        return Err("Укажи обычный видеофайл".into());
+    }
+    let info = MediaInfo::probe(&path)?;
+    let export_directory = args
+        .export_dir
+        .unwrap_or_else(|| path.parent().unwrap().join("ascii-exports"));
+    let mut settings = Settings {
+        width: args.width,
+        fps: args.fps,
+        color: args.color,
+        brightness: args.brightness,
+        contrast: args.contrast,
+        volume: args.volume,
+        muted: args.mute,
+        invert: args.invert,
+        ramp: 0,
+        custom_ramp: args.chars,
+        cell_aspect: args.cell_aspect,
+        quality: args.quality,
+    };
+    eprintln!(
+        "Открываю {}…",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    );
+    let mut player = Player::start(
+        &path,
+        args.audio_output.as_deref(),
+        settings.volume,
+        settings.muted,
+    )?;
+    if info.has_audio && player.number("audio-out-params/samplerate")?.is_none() {
+        return Err("Не удалось открыть аудиоустройство. Проверь звук системы или укажи --audio-output pipewire / pulse".into());
+    }
+    let mut terminal = Terminal::enter()?;
+    let mut graphics = if settings.quality != 1.0 {
+        Some(graphics::Graphics::new(args.font.as_deref())?)
+    } else {
+        None
+    };
+    if graphics.is_some() {
+        terminal.mark_graphics();
+    }
+    let mut out = io::stdout().lock();
+    terminal::set_title(&mut out, "ASCII Player")?;
+    let mut size = terminal::size();
+    let mut dims = dimensions(
+        quality_grid(size, settings.quality),
+        settings.width,
+        info.aspect,
+        settings.cell_aspect,
+    );
+    let mut decoder = Decoder::start(&path, 0.0, dims, settings.fps)?;
+    let mut frame = decoder.first()?;
+    let mut next = None;
+    let mut paused = false;
+    let mut help = false;
+    let mut quality_notice: Option<Instant> = None;
+    let mut export: Option<export::Job> = None;
+    let mut export_message = String::new();
+    let mut export_reports = Vec::new();
+    let mut last_export_progress = Instant::now();
+    let mut dirty = true;
+    let mut clear_before_draw = false;
+    let mut last_draw = Instant::now() - Duration::from_secs(1);
+    let mut last_clock = Instant::now() - Duration::from_secs(1);
+    let mut position: f64 = 0.0;
+    let mut rendered = 0_u64;
+    let started = Instant::now();
+    player.set("pause", false)?;
+
+    'playing: loop {
+        if terminal::interrupted() {
+            break;
+        }
+        let mut restart = false;
+        let mut seek = None;
+        if let Some(outcome) = export.as_mut().and_then(export::Job::poll) {
+            export = None;
+            export_message = export_outcome(outcome);
+            export_reports.push(export_message.clone());
+            terminal::set_title(&mut out, &export_message)?;
+            out.flush()?;
+            dirty |= help;
+        }
+        if last_export_progress.elapsed() >= Duration::from_millis(500) {
+            if let Some(job) = export.as_ref() {
+                export_message = format!("Export {}% | Ctrl-X cancel", job.percent());
+                terminal::set_title(&mut out, &export_message)?;
+                out.flush()?;
+                dirty |= help;
+            }
+            last_export_progress = Instant::now();
+        }
+        if quality_notice.is_some_and(|until| Instant::now() >= until) {
+            quality_notice = None;
+            clear_before_draw = true;
+            dirty = true;
+        }
+        for key in terminal.keys()? {
+            dirty = true;
+            match key {
+                Key::Quit => break 'playing,
+                Key::Export => {
+                    if export.is_none() {
+                        let export_size = terminal::size();
+                        let request = export::Request {
+                            source: path.clone(),
+                            directory: export_directory.clone(),
+                            settings: settings.clone(),
+                            dims: dimensions(
+                                quality_grid(export_size, settings.quality),
+                                settings.width,
+                                info.aspect,
+                                settings.cell_aspect,
+                            ),
+                            terminal_size: export_size,
+                            screen_pixels: terminal::pixel_size(),
+                            font: args.font.clone(),
+                            duration: info.duration,
+                            has_audio: info.has_audio,
+                        };
+                        match export::Job::start(request) {
+                            Ok(job) => {
+                                export = Some(job);
+                                export_message = "Export started | Ctrl-X cancel".into();
+                            }
+                            Err(error) => {
+                                export_message = format!("Export error: {error}");
+                            }
+                        }
+                    } else {
+                        export_message = "Export already running | Ctrl-X cancel".into();
+                    }
+                    terminal::set_title(&mut out, &export_message)?;
+                    out.flush()?;
+                }
+                Key::CancelExport => {
+                    if let Some(job) = export.as_ref() {
+                        job.cancel();
+                        export_message = "Cancelling export...".into();
+                        terminal::set_title(&mut out, &export_message)?;
+                        out.flush()?;
+                    }
+                }
+                Key::Char(' ') => {
+                    paused = !paused;
+                    player.set("pause", paused)?;
+                }
+                Key::Left => seek = Some((position - 5.0).max(0.0)),
+                Key::Right => seek = Some((position + 5.0).min((info.duration - 0.05).max(0.0))),
+                Key::Up | Key::Down => {
+                    if supports_quality {
+                        let delta = if key == Key::Up { 0.25 } else { -0.25 };
+                        let new_quality = (settings.quality + delta).clamp(0.5, 4.0);
+                        if new_quality != settings.quality {
+                            if graphics.is_none() {
+                                graphics = Some(graphics::Graphics::new(args.font.as_deref())?);
+                                terminal.mark_graphics();
+                            }
+                            settings.quality = new_quality;
+                            settings.width = None;
+                            restart = true;
+                        }
+                    } else {
+                        quality_notice = Some(Instant::now() + Duration::from_secs(3));
+                    }
+                }
+                Key::Char('0') => seek = Some(0.0),
+                Key::Char('+') | Key::Char('=') => settings.volume = (settings.volume + 5).min(100),
+                Key::Char('-') | Key::Char('_') => {
+                    settings.volume = settings.volume.saturating_sub(5)
+                }
+                Key::Char('m') => settings.muted = !settings.muted,
+                Key::Char('c') => settings.color = settings.color.next(),
+                Key::Char('i') => settings.invert = !settings.invert,
+                Key::Char('g') => {
+                    settings.custom_ramp = None;
+                    settings.ramp = (settings.ramp + 1) % render::RAMPS.len();
+                }
+                Key::Char('b') => settings.brightness = (settings.brightness - 0.05).max(-1.0),
+                Key::Char('B') => settings.brightness = (settings.brightness + 0.05).min(1.0),
+                Key::Char('n') => settings.contrast = (settings.contrast - 0.1).max(0.1),
+                Key::Char('N') => settings.contrast = (settings.contrast + 0.1).min(3.0),
+                Key::Char('[') => {
+                    settings.width =
+                        Some(settings.width.unwrap_or(dims.0).saturating_sub(10).max(20));
+                    restart = true;
+                }
+                Key::Char(']') => {
+                    settings.width = Some(
+                        settings
+                            .width
+                            .unwrap_or(dims.0)
+                            .saturating_add(10)
+                            .clamp(20, 500),
+                    );
+                    restart = true;
+                }
+                Key::Char('a') => {
+                    settings.width = None;
+                    restart = true;
+                }
+                Key::Char(',') => {
+                    settings.fps = settings.fps.saturating_sub(5).max(5);
+                    restart = true;
+                }
+                Key::Char('.') => {
+                    settings.fps = (settings.fps + 5).min(60);
+                    restart = true;
+                }
+                Key::Char('?') | Key::Char('h') => {
+                    help = !help;
+                    clear_before_draw = true;
+                }
+                Key::Char('r') => {
+                    settings.brightness = 0.0;
+                    settings.contrast = 1.0;
+                    settings.invert = false;
+                    settings.ramp = 0;
+                    settings.custom_ramp = None;
+                }
+                _ => {}
+            }
+            if matches!(key, Key::Char('+' | '=' | '-' | '_' | 'm')) {
+                player.set("volume", settings.volume)?;
+                player.set("mute", settings.muted)?;
+            }
+        }
+        let new_size = terminal::size();
+        if size != new_size {
+            size = new_size;
+            restart = true;
+        }
+        if restart || seek.is_some() {
+            player.set("pause", true)?;
+            if let Some(target) = seek {
+                player.seek(target)?;
+            }
+            position = player.position()?.unwrap_or(position);
+            dims = dimensions(
+                quality_grid(size, settings.quality),
+                settings.width,
+                info.aspect,
+                settings.cell_aspect,
+            );
+            // Drop before spawning: at most one decoder and one bounded frame queue.
+            drop(decoder);
+            decoder = Decoder::start(&path, position, dims, settings.fps)?;
+            frame = decoder.first()?;
+            next = None;
+            clear_before_draw = true;
+            player.set("pause", paused)?;
+            last_clock = Instant::now() - Duration::from_secs(1);
+            dirty = true;
+        }
+        if last_clock.elapsed() >= Duration::from_millis(20) {
+            position = player.position()?.unwrap_or(position);
+            last_clock = Instant::now();
+            if player.eof()? && export.is_none() {
+                break;
+            }
+        }
+        // Use mpv's playback position rather than an independent wall clock.
+        // Discard overdue video frames while audio continues at normal speed.
+        for _ in 0..120 {
+            if next.is_none() {
+                next = decoder.try_frame()?;
+            }
+            match next.as_ref() {
+                Some(f) if f.time <= position + 0.5 / f64::from(settings.fps) => {
+                    frame = next.take().unwrap();
+                    dirty = true;
+                }
+                _ => break,
+            }
+        }
+        if dirty && last_draw.elapsed() >= Duration::from_secs_f64(1.0 / f64::from(settings.fps)) {
+            let draw_started = Instant::now();
+            if settings.quality != 1.0 && !help {
+                let graphics = graphics.as_mut().ok_or("Нет графического рендера")?;
+                if clear_before_draw {
+                    graphics.invalidate_layout();
+                }
+                graphics.draw(
+                    &mut out,
+                    &frame.pixels,
+                    dims,
+                    size,
+                    terminal::pixel_size(),
+                    &settings,
+                )?;
+            } else {
+                let mut update = Vec::new();
+                if clear_before_draw {
+                    if let Some(graphics) = graphics.as_mut() {
+                        graphics::clear(&mut update)?;
+                        graphics.invalidate_layout();
+                    }
+                    update.extend_from_slice(b"\x1b[2J");
+                }
+                render::draw(&mut update, &frame.pixels, dims, size, &settings, help)?;
+                if quality_notice.is_some() {
+                    render::quality_notice(&mut update, size)?;
+                }
+                if help && !export_message.is_empty() {
+                    render::export_status(&mut update, size, &export_message)?;
+                }
+                out.write_all(terminal::BEGIN_UPDATE)?;
+                out.write_all(&update)?;
+                out.write_all(terminal::END_UPDATE)?;
+            }
+            out.flush()?;
+            rendered += 1;
+            dirty = false;
+            clear_before_draw = false;
+            last_draw = draw_started;
+        }
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    if let Some(mut job) = export.take() {
+        export_reports.push(export_outcome(job.cancel_and_wait()));
+    }
+    drop(out);
+    drop(terminal);
+    for report in export_reports {
+        eprintln!("{report}");
+    }
+    eprintln!(
+        "Готово · {rendered} кадров за {:.1} с",
+        started.elapsed().as_secs_f32()
+    );
+    Ok(())
+}
+
+fn export_outcome(outcome: export::Outcome) -> String {
+    match outcome {
+        export::Outcome::Saved(path) => format!("Export saved: {}", path.display()),
+        export::Outcome::Cancelled => "Export cancelled; temporary file removed".into(),
+        export::Outcome::Failed(error) => format!("Export error: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hotkey_command_and_automatic_default_width() {
+        let args = Args::try_parse_from(["ascii", "keys"]).unwrap();
+        assert!(matches!(args.action, Some(Action::Keys)));
+        assert!(args.video.is_none());
+        let args = Args::try_parse_from(["ascii", "video.mp4"]).unwrap();
+        assert_eq!(args.video, Some(PathBuf::from("video.mp4")));
+        assert_eq!(args.width, None);
+        assert!(Args::try_parse_from(["ascii"]).is_err());
+    }
+}

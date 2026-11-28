@@ -1,0 +1,23 @@
+[package]
+name = "ascii-player"
+version = "0.1.0"
+edition = "2024"
+description = "A terminal ASCII video player and MP4 converter with original audio"
+license = "MIT"
+readme = "README.md"
+keywords = ["ascii", "video", "terminal", "kitty", "player"]
+categories = ["command-line-utilities", "multimedia::video"]
+
+[dependencies]
+ab_glyph = "0.2"
+clap = { version = "4.6", features = ["derive"] }
+libc = "0.2"
+libloading = "0.8"
+flate2 = "1.1"
+serde_json = "1.0"
+signal-hook-registry = "1.4"
+tempfile = "3.27"
+
+[profile.release]
+lto = "thin"
+strip = true
