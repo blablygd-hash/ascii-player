@@ -1,6 +1,6 @@
 [package]
 name = "ascii-player"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "A terminal ASCII video player and MP4 converter with original audio"
 license = "MIT"

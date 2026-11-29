@@ -28,6 +28,27 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 cargo build --release --locked
 python3 tests/terminal_smoke.py
+python3 tests/install_smoke.py
 ```
 
 Terminal tests use the null audio output, so they won't play test tones through the speakers.
+
+## Releases
+
+Update the package version in `Cargo.toml` and `Cargo.lock`, and add the matching version section to `CHANGELOG.md`. After checks pass, tag that commit and push the branch and tag:
+
+```sh
+git tag -a v0.2.0 -m 'ASCII Player v0.2.0'
+git push origin main v0.2.0
+```
+
+The Release workflow runs checks, builds native x86_64 and ARM64 Linux archives on Ubuntu 22.04, checks installation on each runner, then publishes the archives, pinned installer and checksums together. All assets are uploaded to a draft before publication. If a draft upload fails, rerun the workflow for that tag; published releases are not replaced. Manual workflow runs must select a version tag.
+
+To check native packaging locally, use the target matching your machine:
+
+```sh
+python3 scripts/package_release.py --target x86_64-unknown-linux-gnu
+python3 tests/install_smoke.py
+```
+
+The installer tests use temporary directories and mocked downloads of actual archives. They don't change system packages or the user's installed commands. Public binaries should come from the release runners so they keep the documented glibc baseline.

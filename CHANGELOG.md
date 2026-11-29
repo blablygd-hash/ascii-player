@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
+- Prebuilt Linux x86_64 and ARM64 archives with a one-command installer.
+- SHA-256 verification, atomic binary updates, and optional runtime dependency installation.
+- Automated GitHub Releases after checks and native builds on both architectures.
 - Loop playback by default, with `l` to toggle and `--no-loop` to play once.
 - Probe terminal capabilities and choose Kitty graphics, Sixel, or ANSI text automatically.
 - Add built-in Sixel output with quality controls, window fitting, and mode restoration.

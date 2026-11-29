@@ -8,6 +8,41 @@ Watch videos as ASCII art in your terminal, with the original audio. Adjust the 
 
 ## Getting started
 
+Install a prebuilt Linux binary with one command:
+
+```sh
+curl -fsSL https://github.com/blablygd-hash/ascii-player/releases/latest/download/install.sh | sh -s -- --install-deps
+```
+
+This supports **x86_64 and ARM64 with glibc 2.35+**. Rust and Cargo aren't needed. `--install-deps` installs FFmpeg, libmpv, fontconfig and a monospace font using the system package manager on Arch Linux or Ubuntu/Debian with libmpv2. It uses `sudo` for these packages. Ubuntu 24.04+ and Debian 12+ have libmpv2.
+
+The installer downloads the matching release, verifies its SHA-256 checksum and installs `ascii-player` with an `ascii` symlink in `~/.local/bin`. It needs `curl`, `tar` and `sha256sum`. If that directory isn't in your `PATH`, follow the instruction printed at the end.
+
+Then run:
+
+```sh
+ascii video.mp4
+ascii video.mp4 --quality 2
+ascii video.mp4 --no-loop
+ascii keys
+```
+
+If dependencies are already installed, or you use another distribution, omit `--install-deps`:
+
+```sh
+curl -fsSL https://github.com/blablygd-hash/ascii-player/releases/latest/download/install.sh | sh
+```
+
+Run the same command again to update. You can also select a version or installation directory:
+
+```sh
+curl -fsSL https://github.com/blablygd-hash/ascii-player/releases/download/v0.2.0/install.sh | sh -s -- --bin-dir "$HOME/.local/bin"
+```
+
+Archives and `SHA256SUMS` are available on the [Releases page](https://github.com/blablygd-hash/ascii-player/releases). Alpine/musl, macOS and Windows don't have prebuilt releases. To remove a default installation, delete `~/.local/bin/ascii` and `~/.local/bin/ascii-player`.
+
+## Building from source
+
 You'll need Rust and Cargo, FFmpeg (including `ffprobe`), and libmpv. Quality scaling and MP4 export also need fontconfig and a monospace font.
 
 Install the system dependencies:
@@ -38,14 +73,7 @@ install -m755 target/release/ascii-player ~/.local/bin/ascii-player
 ln -s ascii-player ~/.local/bin/ascii
 ```
 
-Make sure `~/.local/bin` is in your `PATH`. Then:
-
-```sh
-ascii video.mp4
-ascii video.mp4 --quality 2
-ascii video.mp4 --no-loop
-ascii keys
-```
+Make sure `~/.local/bin` is in your `PATH`.
 
 ## Controls
 
@@ -171,9 +199,10 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 cargo build --release --locked
 python3 tests/terminal_smoke.py
+python3 tests/install_smoke.py
 ```
 
-Tests cover decoding, audio timing, looping, terminal capability replies, keyboard controls, resizing, frame presentation, MP4 export, cancellation, and cleanup after errors. Audio tests use `ao=null` and don't play through the speakers. Install `libsixel-bin` (or `libsixel` on Arch) to also check Sixel output with the independent `sixel2png` decoder; CI includes it.
+Tests cover decoding, audio timing, looping, terminal capability replies, keyboard controls, resizing, frame presentation, MP4 export, cancellation, cleanup after errors, and offline installation of actual release archives. Audio tests use `ao=null` and don't play through the speakers. Install `libsixel-bin` (or `libsixel` on Arch) to also check Sixel output with the independent `sixel2png` decoder; CI includes it.
 
 See the [technical specification](docs/SPEC.md), [contributing guide](CONTRIBUTING.md), and [changelog](CHANGELOG.md).
 
