@@ -1,6 +1,8 @@
 use crate::Result;
+use crate::capabilities::{self, Capabilities, Response};
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 pub const BEGIN_UPDATE: &[u8] = b"\x1b[?2026h";
@@ -24,6 +26,10 @@ pub struct Terminal {
     pending: Vec<u8>,
     signals: Vec<signal_hook_registry::SigId>,
     graphics: bool,
+    sixel: bool,
+    sixel_original: Option<bool>,
+    capabilities: Capabilities,
+    queued_keys: Vec<Key>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -88,6 +94,10 @@ impl Terminal {
             pending: Vec::new(),
             signals: Vec::new(),
             graphics: false,
+            sixel: false,
+            sixel_original: None,
+            capabilities: Capabilities::default(),
+            queued_keys: Vec::new(),
         };
         for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
             // SAFETY: the handler only stores into a lock-free atomic flag;
@@ -107,51 +117,170 @@ impl Terminal {
         Ok(guard)
     }
 
-    pub fn keys(&mut self) -> Result<Vec<Key>> {
+    fn input(&mut self) -> Result<Vec<Input>> {
         // Reading with VMIN=0 / VTIME=0 never blocks. Parse escape sequences
         // across reads so arrows still work over slow terminal connections.
-        let mut bytes = [0_u8; 128];
+        let mut bytes = [0_u8; 1024];
         let n = io::stdin().read(&mut bytes)?;
         self.pending.extend_from_slice(&bytes[..n]);
-        Ok(parse_keys(&mut self.pending))
+        Ok(parse_input(&mut self.pending))
+    }
+
+    pub fn probe(&mut self, timeout: Duration) -> Result<Capabilities> {
+        let previous = self.capabilities;
+        self.capabilities = Capabilities {
+            initial_cells: size(),
+            ..Capabilities::default()
+        };
+        if !capabilities::multiplexer() {
+            write!(
+                io::stdout(),
+                "\x1b_Ga=q,i={},s=1,v=1,f=24;AAAA\x1b\\",
+                capabilities::QUERY_ID
+            )?;
+        }
+        write!(io::stdout(), "\x1b[14t\x1b[16t\x1b[?2026$p\x1b[?80$p\x1b[c")?;
+        io::stdout().flush()?;
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline && !interrupted() {
+            let mut fd = libc::pollfd {
+                fd: libc::STDIN_FILENO,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let wait = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(20) as i32;
+            // SAFETY: poll receives one initialized descriptor structure.
+            let ready = unsafe { libc::poll(&mut fd, 1, wait.max(1)) };
+            if ready < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error.into());
+            }
+            if ready > 0 {
+                for event in self.input()? {
+                    match event {
+                        Input::Key(key) => self.queued_keys.push(key),
+                        Input::Response(response) => self.capabilities.observe(response),
+                    }
+                }
+                if self.capabilities.attributes_received {
+                    break;
+                }
+            }
+        }
+        // Some terminals report geometry only once. Retain a usable cell size
+        // when a resize probe receives no new pixel dimensions.
+        if self.capabilities.pixels.is_none() && self.capabilities.cell_pixels.is_none() {
+            self.capabilities.cell_pixels = previous.cell_pixels;
+            self.capabilities.pixels = previous.screen_pixels(size(), None);
+        }
+        Ok(self.capabilities)
+    }
+
+    pub fn keys(&mut self) -> Result<Vec<Key>> {
+        let mut keys = std::mem::take(&mut self.queued_keys);
+        for event in self.input()? {
+            match event {
+                Input::Key(key) => keys.push(key),
+                Input::Response(response) => self.capabilities.observe(response),
+            }
+        }
+        Ok(keys)
     }
 
     pub fn mark_graphics(&mut self) {
         self.graphics = true;
     }
+    pub fn mark_sixel(&mut self) {
+        if !self.sixel {
+            self.sixel_original = self.capabilities.sixel_fixed;
+        }
+        self.sixel = true;
+    }
 }
 
-fn parse_keys(bytes: &mut Vec<u8>) -> Vec<Key> {
+#[derive(Debug, PartialEq)]
+enum Input {
+    Key(Key),
+    Response(Response),
+}
+
+fn parse_input(bytes: &mut Vec<u8>) -> Vec<Input> {
     let mut keys = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
-            3 | 4 | b'q' => keys.push(Key::Quit),
-            5 => keys.push(Key::Export),
-            24 => keys.push(Key::CancelExport),
+            3 | 4 | b'q' => keys.push(Input::Key(Key::Quit)),
+            5 => keys.push(Input::Key(Key::Export)),
+            24 => keys.push(Input::Key(Key::CancelExport)),
             27 => {
                 if i + 1 == bytes.len() {
                     break;
                 }
-                if matches!(bytes[i + 1], b'[' | b'O') {
+                if matches!(bytes[i + 1], b'_' | b'P' | b']' | b'^') {
+                    let start = i + 2;
+                    let ending = (start..bytes.len()).find_map(|j| {
+                        if bytes[j] == 7 || bytes[j] == 0x9c {
+                            Some((j, 1))
+                        } else if bytes[j] == 27 && bytes.get(j + 1) == Some(&b'\\') {
+                            Some((j, 2))
+                        } else {
+                            None
+                        }
+                    });
+                    let Some((end, length)) = ending else {
+                        if let Some(offset) = bytes[start..].iter().position(|b| *b == 3) {
+                            keys.push(Input::Key(Key::Quit));
+                            i = start + offset + 1;
+                            continue;
+                        }
+                        if bytes.len() - start > 16384 {
+                            i = bytes.len();
+                        }
+                        break;
+                    };
+                    if bytes[i + 1] == b'_'
+                        && let Some(response) = capabilities::string_response(&bytes[start..end])
+                    {
+                        keys.push(Input::Response(response));
+                    }
+                    i = end + length;
+                    continue;
+                } else if matches!(bytes[i + 1], b'[' | b'O') {
                     let Some(end) =
                         (i + 2..bytes.len()).find(|&j| (0x40..=0x7e).contains(&bytes[j]))
                     else {
                         break;
                     };
-                    match bytes[end] {
-                        b'D' => keys.push(Key::Left),
-                        b'C' => keys.push(Key::Right),
-                        b'A' => keys.push(Key::Up),
-                        b'B' => keys.push(Key::Down),
-                        _ => {}
+                    if bytes[i + 1] == b'['
+                        && let Some(response) =
+                            capabilities::csi_response(&bytes[i + 2..end], bytes[end])
+                    {
+                        keys.push(Input::Response(response));
+                    }
+                    let key = match bytes[end] {
+                        b'D' => Some(Key::Left),
+                        b'C' => Some(Key::Right),
+                        b'A' => Some(Key::Up),
+                        b'B' => Some(Key::Down),
+                        _ => None,
+                    };
+                    if let Some(key) = key {
+                        keys.push(Input::Key(key));
                     }
                     i = end;
                 } else {
                     i += 1;
                 }
             }
-            b if b.is_ascii() && !b.is_ascii_control() => keys.push(Key::Char(char::from(b))),
+            b if b.is_ascii() && !b.is_ascii_control() => {
+                keys.push(Input::Key(Key::Char(char::from(b))))
+            }
             _ => {}
         }
         i += 1;
@@ -160,12 +289,31 @@ fn parse_keys(bytes: &mut Vec<u8>) -> Vec<Key> {
     keys
 }
 
+#[cfg(test)]
+fn parse_keys(bytes: &mut Vec<u8>) -> Vec<Key> {
+    parse_input(bytes)
+        .into_iter()
+        .filter_map(|input| match input {
+            Input::Key(key) => Some(key),
+            _ => None,
+        })
+        .collect()
+}
+
 impl Drop for Terminal {
     fn drop(&mut self) {
         // Recover even if an I/O error interrupted a synchronized redraw.
         let _ = io::stdout().write_all(END_UPDATE);
         if self.graphics {
             let _ = crate::graphics::clear(&mut io::stdout());
+        }
+        if self.sixel {
+            let restore = if self.sixel_original == Some(true) {
+                "\x1b[?80h"
+            } else {
+                "\x1b[?80l"
+            };
+            let _ = io::stdout().write_all(restore.as_bytes());
         }
         let _ = write!(
             io::stdout(),
@@ -185,6 +333,34 @@ impl Drop for Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fragmented_terminal_replies_never_become_hotkeys() {
+        let response = format!(
+            "\x1b_Gi={};OK\x1b\\\x1b[?62;4;22c\x1b[4;640;960t\x1b[?2026;2$y\x1bP1$rquit\x1b\\\x1b]2;quit\x07",
+            capabilities::QUERY_ID
+        );
+        let mut pending = Vec::new();
+        let mut events = Vec::new();
+        for byte in response.bytes() {
+            pending.push(byte);
+            events.extend(parse_input(&mut pending));
+        }
+        assert_eq!(
+            events,
+            vec![
+                Input::Response(Response::Kitty(true)),
+                Input::Response(Response::Attributes(true)),
+                Input::Response(Response::WindowPixels(960, 640)),
+                Input::Response(Response::Mode(2026, 2)),
+            ]
+        );
+        assert!(pending.is_empty());
+        pending.extend_from_slice(b"l\x1b[Aq");
+        assert_eq!(
+            parse_keys(&mut pending),
+            vec![Key::Char('l'), Key::Up, Key::Quit]
+        );
+    }
     #[test]
     fn fragmented_arrows_do_not_leak_into_shortcuts() {
         let mut bytes = b"\x1b[".to_vec();

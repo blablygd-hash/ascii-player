@@ -43,12 +43,13 @@ Make sure `~/.local/bin` is in your `PATH`. Then:
 ```sh
 ascii video.mp4
 ascii video.mp4 --quality 2
+ascii video.mp4 --no-loop
 ascii keys
 ```
 
 ## Controls
 
-The video fills the available terminal space and keeps its aspect ratio. Resize the window and the player will adjust. Press `?` for help during playback.
+The video fills the available terminal space and keeps its aspect ratio. Resize the window and the player will adjust. Playback loops by default, including the audio. Use `--no-loop` to play once, or press `l` to toggle looping. Press `?` for help during playback.
 
 | Key | Action |
 | --- | --- |
@@ -56,6 +57,7 @@ The video fills the available terminal space and keeps its aspect ratio. Resize 
 | Left / Right | Seek back / forward 5 seconds |
 | Up / Down | Increase / decrease glyph density |
 | `0` | Restart from the beginning |
+| `l` | Toggle looping (on by default) |
 | `+` / `-` | Adjust volume |
 | `m` | Mute / unmute |
 | Ctrl+E | Export the whole video as ASCII MP4 |
@@ -80,7 +82,9 @@ Letter shortcuts use the English keyboard layout; uppercase letters require Shif
 
 At quality `2`, the player uses roughly twice as many columns and rows: four times as many characters, each half the size. The video keeps the same size in the window. Changing quality clears any manual `--width` limit.
 
-Quality `1` uses ordinary terminal text. Other values render ASCII glyphs into an image and display it through Kitty graphics. The terminal's font settings stay as they are. The renderer uses the system monospace font, or a TTF/OTF file supplied with `--font`.
+Quality `1` uses ordinary terminal text. Other values render ASCII glyphs into an image and display it through Kitty graphics or Sixel. The terminal's font settings stay as they are. The renderer uses the system monospace font, or a TTF/OTF file supplied with `--font`.
+
+The player asks the terminal which graphics protocols it supports. If neither is available, playback uses text at quality `1`. Reducing the terminal font size gives text mode more characters to work with. `--color auto`, the default, chooses truecolor, 256 colors, or monochrome from the terminal's reported graphics support and environment.
 
 ```sh
 ascii video.mp4 --quality 2 --fps 30
@@ -88,6 +92,7 @@ ascii video.mp4 --color mono --width 90
 ascii video.mp4 --brightness 0.1 --contrast 1.3
 ascii video.mp4 --chars ' .:-=+*#%@' --invert
 ascii video.mp4 --quality 1.5 --font /path/to/monospace.ttf
+ascii video.mp4 --renderer sixel --quality 2
 ```
 
 For custom character sets, put the darkest character first and the brightest last. A leading space is useful for black areas. `--cell-aspect` adjusts the character width-to-height ratio; the default is `0.5`.
@@ -109,26 +114,31 @@ ascii video.mp4 --quality 2 --export-dir ~/Videos/ASCII
 
 The export uses the picture settings, character grid, FPS, and output size captured when you press Ctrl+E. Later changes to playback won't affect it. Only one export runs at a time.
 
-Progress appears in the window title and the `?` help screen. **Ctrl+X** cancels the export and removes its temporary file. If playback reaches the end first, the player waits for the export to finish. Quitting the player cancels an unfinished export.
+Progress appears in the window title and the `?` help screen. **Ctrl+X** cancels the export and removes its temporary file. Looping still exports one copy of the whole source. With looping disabled, if playback reaches the end first, the player waits for the export to finish. Quitting the player cancels an unfinished export.
 
 The file contains H.264 video and the first source audio track encoded as AAC. Playback volume and mute don't affect the exported audio. Silent inputs produce silent MP4s. FFmpeg must include the `libx264` and `aac` encoders.
 
-Export uses the same glyph rasterizer as the Kitty graphics renderer. In text mode, the export font comes from `--font` or the system monospace font, so it may look different from the terminal's own font. The exported file plays in a regular MP4 player.
+Export uses the same glyph rasterizer as graphics playback. In text mode, the export font comes from `--font` or the system monospace font, so it may look different from the terminal's own font. Sixel playback uses a 256-color palette; the MP4 retains the rasterizer's RGB colors. The exported file plays in a regular MP4 player.
 
 ## Terminal support
 
-**Linux with Kitty is the tested setup.**
+**Linux with Kitty is the tested desktop setup.** Other terminal paths have automated protocol tests; they still need testing in actual terminal windows.
 
 | Environment | Status |
 | --- | --- |
 | Linux + Kitty | Text and graphics rendering, audio, and quality controls tested |
-| Linux + Ghostty / WezTerm | Detected automatically; experimental and not tested with this player |
-| Other Linux ANSI terminals | Use `--renderer text --quality 1`; detail is limited by the terminal grid |
-| tmux | Automatic graphics rendering is disabled; use text mode |
+| Terminals answering the Kitty graphics query | Graphics and quality controls selected automatically |
+| Sixel terminals reporting pixel dimensions | Sixel graphics and quality controls selected automatically |
+| Other Linux ANSI terminals | Automatic text fallback; detail is limited by the terminal grid |
+| tmux / GNU screen | Automatic text mode; graphics passthrough is not implemented |
 | macOS | Untested |
 | Windows | Unsupported; the current code uses Unix terminal APIs |
 
-Graphics detection uses environment variables rather than a capability query. `--renderer kitty` forces graphics mode in a compatible terminal. In text mode, reducing the terminal's font size gives the player a larger grid to work with.
+Automatic selection prefers Kitty graphics, then Sixel, then text. It checks replies to protocol queries rather than assuming graphics support from a terminal name. Sixel also needs pixel dimensions, obtained through the terminal or the window-size API. A terminal may require Sixel support to be enabled in its settings.
+
+Use `--renderer text` to force text output. `--renderer kitty` or `--renderer sixel` overrides detection for a compatible terminal. Forced Sixel uses an 8x16 pixel cell estimate if dimensions are unavailable, so fitting may be less accurate. Sixel encoding is built in; no extra runtime library is needed.
+
+Synchronized updates are used when the terminal reports support; forcing Kitty assumes that support. Kitty keeps the previous frame visible during uploads. Sixel sends complete frames, including black borders, without scrolling the screen. Sixel bandwidth can limit FPS, and terminals without synchronized updates may show tearing.
 
 For audio output problems, try `--audio-output pipewire` or `--audio-output pulse`. Use `ascii --help` for all options.
 
@@ -140,14 +150,16 @@ FFprobe reads the file's metadata. FFmpeg decodes small RGB frames, and Rust map
 flowchart LR
     V[Video file] --> D[FFmpeg decoder]
     D --> R[ASCII renderer]
-    R --> T[ANSI text or Kitty graphics]
+    R --> T[ANSI text, Kitty graphics, or Sixel]
     V --> A[libmpv audio and clock]
     A -->|playback time| T
     R --> E[Background MP4 export]
     V -->|source audio| E
 ```
 
-The graphics renderer uploads each new frame into a hidden buffer, then swaps it with the displayed frame in a short synchronized update. The previous frame stays visible during large transfers.
+The Kitty renderer uploads each new frame into a hidden buffer, then swaps it with the displayed frame. The previous frame stays visible during large transfers. The Sixel renderer converts the same raster to a 256-color palette and run-length encodes it.
+
+At the end of each loop, the player seeks libmpv to zero and starts a fresh video decoder. Both use the same playback position again; the audio doesn't loop independently of the picture. There is a brief restart between passes, so looping is not gapless.
 
 Export runs its own decoder and uses the same ASCII rasterizer. FFmpeg encodes the result, so playback pauses, seeks, and help screens stay out of the saved video.
 
@@ -161,7 +173,7 @@ cargo build --release --locked
 python3 tests/terminal_smoke.py
 ```
 
-Tests cover decoding, audio timing, keyboard controls, resizing, frame presentation, MP4 export, cancellation, and cleanup after errors. Audio tests use `ao=null` and don't play through the speakers.
+Tests cover decoding, audio timing, looping, terminal capability replies, keyboard controls, resizing, frame presentation, MP4 export, cancellation, and cleanup after errors. Audio tests use `ao=null` and don't play through the speakers. Install `libsixel-bin` (or `libsixel` on Arch) to also check Sixel output with the independent `sixel2png` decoder; CI includes it.
 
 See the [technical specification](docs/SPEC.md), [contributing guide](CONTRIBUTING.md), and [changelog](CHANGELOG.md).
 

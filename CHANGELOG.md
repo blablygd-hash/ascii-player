@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Loop playback by default, with `l` to toggle and `--no-loop` to play once.
+- Probe terminal capabilities and choose Kitty graphics, Sixel, or ANSI text automatically.
+- Add built-in Sixel output with quality controls, window fitting, and mode restoration.
+- Choose terminal colors automatically and fall back to text when graphics are unavailable.
+- Use synchronized updates when supported; default to text in tmux and GNU screen.
+- Add terminal protocol, Sixel decoder, and looping integration checks.
+
 ## 0.1.0
 
 - ASCII video playback with original audio.

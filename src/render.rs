@@ -8,12 +8,13 @@ pub const RAMPS: [&str; 4] = [
     " 01",
 ];
 
-pub const KEYS: [&str; 14] = [
+pub const KEYS: [&str; 15] = [
     "PLAYBACK HOTKEYS  (? / h: open or close help)",
     "Space: pause / play     Left / Right: seek 5s     0: restart",
     "+ / -: volume    m: mute    q / Ctrl-C: quit",
     "Ctrl-E: export whole video to ASCII MP4    Ctrl-X: cancel export",
-    "Up / Down: quality (more smaller / fewer bigger glyphs; Kitty)",
+    "Up / Down: quality (smaller / larger glyphs; Kitty or Sixel)",
+    "l: toggle looping (on by default; --no-loop plays once)",
     "[ / ]: fewer / more columns    a: auto-fit the entire window",
     ", / .: FPS down / up (5-60)",
     "b / B: brightness down / up",
@@ -78,7 +79,7 @@ pub(crate) fn glyph(rgb: [u8; 3], ramp: &[u8], invert: bool) -> u8 {
 }
 
 fn line(out: &mut impl Write, row: u16, text: &str, width: u16) -> io::Result<()> {
-    write!(out, "\x1b[{};1H\x1b[0m\x1b[40m\x1b[38;5;250m", row + 1)?;
+    write!(out, "\x1b[{};1H\x1b[0m\x1b[40m\x1b[37m", row + 1)?;
     for c in text.chars().take(usize::from(width.saturating_sub(1))) {
         write!(out, "{c}")?;
     }
@@ -89,7 +90,7 @@ pub fn quality_notice(out: &mut impl Write, (cols, rows): (u16, u16)) -> io::Res
     line(
         out,
         rows.saturating_sub(1),
-        "Quality scaling needs Kitty. Otherwise shrink the terminal font.",
+        "Text mode: shrink the terminal font for more detail, or use Kitty/Sixel.",
         cols,
     )
 }
@@ -131,7 +132,7 @@ pub fn draw(
                     adjusted(pixels[offset + 2], settings),
                 ];
                 match settings.color {
-                    ColorMode::Truecolor => {
+                    ColorMode::Auto | ColorMode::Truecolor => {
                         // Quantize slightly to reduce escape sequences and terminal work.
                         let color = rgb.map(|v| v / 8 * 8);
                         if last != Some(color) {
@@ -154,7 +155,7 @@ pub fn draw(
                     }
                     ColorMode::Mono => {
                         if last.is_none() {
-                            write!(buf, "\x1b[97m")?;
+                            write!(buf, "\x1b[37m")?;
                             last = Some([255; 3]);
                         }
                     }

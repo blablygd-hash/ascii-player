@@ -18,9 +18,9 @@ Inputs must be local files with a known duration and codecs supported by the ins
 
 ## Platform and dependencies
 
-Linux with Kitty 0.51.1 is the tested configuration. Other ANSI terminals can use text rendering. Ghostty and WezTerm are detected as graphics-capable, but haven't been tested with this application. Graphics detection checks `TERM`, `TERM_PROGRAM`, and `TMUX`; it doesn't query terminal capabilities.
+Linux with Kitty is the tested desktop configuration. Automatic detection queries Kitty graphics, primary device attributes (Sixel), pixel dimensions, cell dimensions, and synchronized output mode 2026. It prefers Kitty, then Sixel with known geometry, then ANSI text. Replies are parsed separately from keyboard shortcuts, including fragmented escape sequences. The startup probe is bounded to 250 ms.
 
-Automatic graphics mode is disabled under tmux. macOS is untested. Windows is unsupported because terminal handling uses Unix APIs. Minimum Rust and terminal versions have not been established; builds use current Rust stable.
+Automatic graphics mode is disabled under tmux and GNU screen. `--renderer text|kitty|sixel` overrides detection. Forced Sixel without geometry uses estimated 8x16 pixel cells. Other terminal paths have automated protocol tests, but haven't been checked in their actual GUI applications. macOS is untested. Windows is unsupported because terminal handling uses Unix APIs. Minimum Rust and terminal versions have not been established; builds use current Rust stable.
 
 | Component | Purpose |
 | --- | --- |
@@ -42,6 +42,7 @@ Rust dependencies are listed in `Cargo.toml` and pinned in `Cargo.lock`.
 - Resize with the window, including full-screen transitions.
 - Keep the normal playback screen free of permanent controls; show help on demand.
 - Support pause, resume, five-second seeks, and restart.
+- Loop by default; `--no-loop` starts in single-pass mode and `l` toggles it during playback.
 - Support volume and mute, monochrome, 256 colors, truecolor, brightness, contrast, and density inversion.
 - Accept 2-128 printable ASCII characters, ordered from dark to light.
 - Restore the terminal and cursor, free graphics buffers, and stop child processes on exit, errors, and handled signals.
@@ -52,7 +53,9 @@ The full key map is in the [README](../README.md#controls).
 
 FFprobe provides metadata. FFmpeg scales decoded RGB frames to the character grid. Rust adjusts the pixel colors and maps luminance to a character in the selected ramp.
 
-At quality 1, output is ordinary ANSI text. Other quality values rasterize the ASCII glyphs into RGB images for Kitty graphics. The font comes from `fc-match monospace` or `--font`; terminal font settings aren't changed.
+At quality 1, output is ordinary ANSI text. Other quality values rasterize the ASCII glyphs into RGB images for Kitty graphics or Sixel. The font comes from `fc-match monospace` or `--font`; terminal font settings aren't changed. Text-only terminals fall back to quality 1 and show a brief notice when density controls are requested.
+
+Color defaults to `auto`: a successful Kitty query implies truecolor; otherwise `COLORTERM`, `TERM`, and `TERM_PROGRAM` determine truecolor, 256-color, or monochrome output. `--color mono|ansi|truecolor` overrides it. This color choice is separate from graphics protocol selection.
 
 | Setting | Range / default |
 | --- | --- |
@@ -70,7 +73,13 @@ Quality 2 roughly doubles the grid in each direction, giving four times as many 
 
 The decoder queue holds at most four frames. Playback uses libmpv's time rather than an independent clock; overdue video frames are dropped. Changing the grid or FPS briefly pauses playback while the decoder restarts at the current position.
 
-Graphics presentation uses two image IDs. Each new image is uploaded to the hidden slot. A short synchronized update places it and frees the previous image. Uploads happen outside that update so a slow transfer leaves the previous frame visible. Layout changes clear text cells rather than issuing an erase-display command that would also delete the uploaded image.
+Kitty presentation uses two image IDs. Each new image is uploaded to the hidden slot. A frame swap places it and frees the previous image. Uploads happen outside synchronized updates so a slow transfer leaves the previous frame visible. Layout changes clear text cells rather than issuing an erase-display command that would also delete the uploaded image.
+
+Sixel uses a built-in encoder: a 216-color cube plus 40 gray levels, six-pixel bands, and run-length compression. Each image covers the viewport with black letterboxing and uses fixed-origin mode to prevent full-screen scrolling. Pixel geometry comes from the window-size API or terminal replies; Sixel re-queries it on cell-size changes when the API provides no pixel size. Original Sixel display mode is restored on exit. Canvas dimensions are limited to 8192 pixels per axis and encoded frames to 32 MiB.
+
+Synchronized updates are enabled only when reported, or when the user explicitly forces Kitty. Sixel can tear on terminals without synchronization and can require lower FPS because of transfer size.
+
+At EOF with looping enabled, libmpv is paused and seeks to zero; the old FFmpeg decoder is stopped, and a new decoder starts at the same position before audio resumes. Settings, pause state, help, and background exports survive the restart. Looping is not gapless. With looping disabled, EOF exits after any active export completes.
 
 ## MP4 export
 
@@ -80,7 +89,7 @@ A separate decoder feeds the same glyph rasterizer used for graphics playback. F
 
 Output goes into `ascii-exports` beside the input, or a directory set by `--export-dir`. Encoding writes to a temporary file. Only a completed MP4 is published to its final name, and existing files are preserved by choosing a numbered name.
 
-Progress and the resulting path appear in the window title and help screen. Ctrl+X cancels the conversion and removes the temporary file. Encoding errors are reported without stopping playback. At playback EOF, an active conversion is allowed to finish; explicitly quitting the player cancels it.
+Progress and the resulting path appear in the window title and help screen. Ctrl+X cancels the conversion and removes the temporary file. Encoding errors are reported without stopping playback. Each export contains one pass, regardless of playback looping. With looping disabled, an active conversion is allowed to finish at playback EOF; explicitly quitting the player cancels it. Sixel's display palette does not quantize the RGB export.
 
 Pipe writes are nonblocking and check cancellation under encoder backpressure. Export frame sizes are padded to even dimensions for yuv420p, and the output duration is limited to the source duration.
 
@@ -93,6 +102,8 @@ Pipe writes are nonblocking and check cancellation under encoder backpressure. E
 | `src/audio.rs` | libmpv client API wrapper |
 | `src/render.rs` | Grid sizing, tone adjustment, character mapping, text rendering, and help |
 | `src/graphics.rs` | Glyph rasterization and double-buffered graphics presentation |
+| `src/sixel.rs` | Palette quantization, Sixel encoding, and full-viewport presentation |
+| `src/capabilities.rs` | Terminal reply interpretation, geometry, and automatic color selection |
 | `src/export.rs` | Background conversion, progress, cancellation, and output files |
 | `src/terminal.rs` | Raw mode, keyboard input, window size, signals, and terminal restoration |
 
@@ -101,6 +112,9 @@ Pipe writes are nonblocking and check cancellation under encoder backpressure. E
 Rust tests and `tests/terminal_smoke.py` cover:
 
 - Decoding and audio-clock pause/seek behavior.
+- Repeated playback with and without audio, pause across loops, and loop toggling.
+- Graphics capability negotiation, color fallback, multiplexers, and unsupported synchronization.
+- Sixel decoding through an independent decoder, resizing, letterboxing, and mode restoration.
 - Keyboard input, including fragmented escape sequences.
 - Window fitting, resizing, and changes in glyph density.
 - Full-screen quality-4 transfers that keep a complete frame visible.
@@ -117,4 +131,4 @@ Audio tests use the null output. Real audio playback has been checked on the dev
 
 There are no network inputs, playlists, track selectors, saved presets, GIF export, or Windows support. Ready-made distribution packages and cross-platform release binaries are not provided.
 
-Possible follow-up work includes checking additional terminals, capability negotiation, saved settings, playlists, and GIF export.
+Possible follow-up work includes desktop testing in additional terminals, saved settings, playlists, and GIF export.

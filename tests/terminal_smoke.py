@@ -9,6 +9,7 @@ from pathlib import Path
 import pty
 import re
 import select
+import shutil
 import signal
 import struct
 import subprocess
@@ -23,26 +24,57 @@ BINARY = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "target/re
 
 
 class Session:
-    def __init__(self, video, extra=(), env=None, size=(120, 40), pixels=(0, 0)):
+    def __init__(self, video, extra=(), env=None, size=(120, 40), pixels=(0, 0),
+                 looping=False, profile=None):
         self.master, self.slave = pty.openpty()
+        self.profile = profile
+        self.query_output = b""
+        self.probes = 0
         self.resize(*size, pixels=pixels)
         self.original = termios.tcgetattr(self.slave)
+        if env is None:
+            env = {**os.environ, "TERM": "xterm-kitty", "COLORTERM": "truecolor"}
+            for name in ("TMUX", "STY"):
+                env.pop(name, None)
         self.process = subprocess.Popen(
-            [str(BINARY), str(video), "--audio-output", "null", *extra],
+            [str(BINARY), str(video), "--audio-output", "null",
+             *(() if looping else ("--no-loop",)), *extra],
             stdin=self.slave, stdout=self.slave, stderr=self.slave, env=env,
         )
         self.output = b""
 
     def resize(self, width, height, pixels=(0, 0)):
+        self.cells = width, height
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, *pixels))
 
     def read(self, timeout=0.05):
         if select.select([self.master], [], [], timeout)[0]:
             try:
-                self.output += os.read(self.master, 65536)
+                chunk = os.read(self.master, 65536)
+                self.output += chunk
+                if self.profile is not None:
+                    self.query_output += chunk
+                    while b"\x1b[c" in self.query_output:
+                        query, self.query_output = self.query_output.split(b"\x1b[c", 1)
+                        self.answer_probe(query)
+                    self.query_output = self.query_output[-1024:]
             except OSError as error:
                 if error.errno != errno.EIO:
                     raise
+
+    def answer_probe(self, query):
+        self.probes += 1
+        profile = self.profile
+        response = b""
+        if profile.get("kitty") and b"\x1b_Ga=q," in query:
+            response += f"\x1b_Gi={0x41534300};OK\x1b\\".encode()
+        if profile.get("geometry", True):
+            w, h = profile.get("cell", (8, 16))
+            cols, rows = self.cells
+            response += f"\x1b[4;{rows*h};{cols*w}t\x1b[6;{h};{w}t".encode()
+        response += f"\x1b[?2026;{2 if profile.get('sync') else 0}$y\x1b[?80;2$y".encode()
+        response += b"\x1b[?62;4;22c" if profile.get("sixel") else b"\x1b[?1;2c"
+        os.write(self.master, response)
 
     def wait_for(self, text, timeout=7):
         needle = text.encode()
@@ -62,7 +94,7 @@ class Session:
         for label in (b"ASCII PLAYER", b"brightness", b"contrast", b"FPS", b"PLAYBACK HOTKEYS"):
             assert label not in self.output, f"Unexpected panel: {label!r}"
 
-    def wait_graphic(self, timeout=7):
+    def wait_graphic(self, timeout=7, synchronized=True):
         deadline = time.monotonic() + timeout
         while True:
             first, image, payload = None, None, bytearray()
@@ -74,7 +106,7 @@ class Session:
                 elif fields.get(b"a") == b"p" and first is not None and image is not None:
                     assert fields[b"i"] == first[b"i"], "Displayed a different image from the uploaded frame"
                     assert fields[b"q"] == b"2" and fields[b"C"] == b"1"
-                    if b"\x1b[?2026l" in self.output[match.end():]:
+                    if not synchronized or b"\x1b[?2026l" in self.output[match.end():]:
                         return {**first, **fields}, image
                     break
                 elif first is not None and b"m" in fields:
@@ -89,6 +121,16 @@ class Session:
             self.read()
             if time.monotonic() > deadline or self.process.poll() is not None:
                 raise AssertionError(f"Missing complete graphics frame: {self.output[-1500:]!r}")
+
+    def wait_sixel(self, timeout=7):
+        deadline = time.monotonic() + timeout
+        while True:
+            match = re.search(rb'\x1bP0;1;0q"1;1;(\d+);(\d+).*?\x1b\\\x1b\[H', self.output, re.DOTALL)
+            if match:
+                return (int(match[1]), int(match[2])), match[0][:-3]
+            self.read()
+            if time.monotonic() > deadline or self.process.poll() is not None:
+                raise AssertionError(f"Missing Sixel frame: {self.output[-1500:]!r}")
 
     def finish(self, expected=0, timeout=8):
         deadline = time.monotonic() + timeout
@@ -272,6 +314,88 @@ with tempfile.TemporaryDirectory(prefix="ascii-player-test-") as temporary:
         assert f"a=d,d=I,i={image_id},".encode() in session.output, "A presentation buffer leaked"
     print(f"PASS: {frames} full-screen quality-4 frames stay visible throughout chunked uploads")
 
+    # Replies, rather than TERM names, select a graphics protocol.
+    plain_env = {**os.environ, "TERM": "xterm-256color", "COLORTERM": "", "TERM_PROGRAM": ""}
+    for name in ("TMUX", "STY", "KITTY_WINDOW_ID"):
+        plain_env.pop(name, None)
+    for sync in (True, False):
+        session = Session(video, extra=("--quality", "2"), env=plain_env,
+                          profile={"kitty": True, "sync": sync})
+        session.wait_graphic(synchronized=sync)
+        assert session.probes == 1
+        assert (b"\x1b[?2026h" in session.output) == sync
+        session.send(b"q")
+        session.finish()
+    print("PASS: Kitty graphics selected by a capability reply under a generic TERM")
+
+    for term, colorterm, expect_color in (("xterm-kitty", "truecolor", b"38;2;"),
+                                        ("xterm-256color", "", b"38;5;"),
+                                        ("vt100", "", None)):
+        session = Session(video, extra=("--quality", "2"),
+                          env={**plain_env, "TERM": term, "COLORTERM": colorterm}, profile={})
+        session.wait_frame()
+        assert b"a=t," not in session.output, "An emulator name incorrectly enabled graphics"
+        assert b"\x1b[?2026h" not in session.output, "Unsupported synchronized output was enabled"
+        if expect_color:
+            assert expect_color in session.output
+        else:
+            assert b"38;5;" not in session.output and b"38;2;" not in session.output
+        session.send(b"\x1b[A")
+        session.wait_for("Text mode:")
+        session.send(b"q")
+        session.finish()
+    print("PASS: text fallback, quality notice, and automatic truecolor / 256 / mono profiles")
+
+    for profile, env in (({"sixel": True, "geometry": False}, plain_env),
+                         ({"sixel": True, "kitty": True}, {**plain_env, "TMUX": "test-session"})):
+        session = Session(video, extra=("--quality", "2"), env=env, profile=profile)
+        session.wait_frame()
+        assert b"a=t," not in session.output and b"\x1bP0;1;0q" not in session.output
+        session.send(b"q")
+        session.finish()
+    print("PASS: Sixel requires pixel geometry; multiplexers default to text")
+
+    for sync, color in ((True, "mono"), (False, "truecolor")):
+        session = Session(video, extra=("--quality", "2", "--color", color),
+                          env=plain_env, profile={"sixel": True, "sync": sync}, size=(80, 24))
+        size, encoded = session.wait_sixel()
+        assert size == (640, 384), size
+        assert b"a=t," not in session.output
+        assert (b"\x1b[?2026h" in session.output) == sync
+        if shutil.which("sixel2png"):
+            png = subprocess.run(["sixel2png"], input=encoded, capture_output=True, check=True).stdout
+            assert png[:8] == b"\x89PNG\r\n\x1a\n"
+            assert struct.unpack(">II", png[16:24]) == size
+            rgb = subprocess.run(["ffmpeg", "-v", "error", "-i", "pipe:0", "-frames:v", "1",
+                                  "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
+                                 input=png, capture_output=True, check=True).stdout
+            assert len(rgb) == size[0] * size[1] * 3 and max(rgb) > 100
+            assert rgb[0] == 0, "Letterbox was not black"
+            neutral = all(r == g == b for r, g, b in zip(rgb[0::3], rgb[1::3], rgb[2::3]))
+            assert neutral == (color == "mono"), "Sixel palette lost the selected color mode"
+        else:
+            print("SKIP: independent Sixel decoding (install libsixel-bin)")
+        session.send(b" ")
+        session.wait_sixel()
+        session.output = b""
+        session.resize(100, 32)
+        size, encoded = session.wait_sixel()
+        assert size == (800, 512) and session.probes >= 2, (size, session.probes)
+        if shutil.which("sixel2png"):
+            png = subprocess.run(["sixel2png"], input=encoded, capture_output=True, check=True).stdout
+            assert struct.unpack(">II", png[16:24]) == size, "Partial six-pixel band changed image size"
+        session.send(b"?")
+        session.wait_for("PLAYBACK HOTKEYS")
+        session.send(b"?")
+        session.wait_sixel()
+        session.send(b"\x1b[B\x1b[B\x1b[B\x1b[B")
+        session.wait_frame(30)
+        assert b"\x1b[2J" in session.output, "Sixel image was not cleared on return to text"
+        session.send(b"q")
+        session.finish()
+        assert b"\x1b[?80l" in session.output, "Original Sixel scrolling mode was not restored"
+    print("PASS: Sixel decode, grayscale, letterboxing, resize, quality, help, cleanup, sync on/off")
+
     keys = subprocess.run([str(BINARY), "keys"], capture_output=True, check=True)
     assert b"PLAYBACK HOTKEYS" in keys.stdout and b"auto-fit" in keys.stdout
     assert b"\x1b[?1049h" not in keys.stdout
@@ -365,12 +489,43 @@ with tempfile.TemporaryDirectory(prefix="ascii-player-test-") as temporary:
         session.finish()
         print(f"PASS: natural EOF (audio={audio})")
 
+        session = Session(short, looping=True, extra=("--fps", "12"))
+        session.wait_for("ASCII Player | Loop 2")
+        session.output = b""
+        session.wait_frame()
+        session.wait_for("ASCII Player | Loop 3")
+        session.send(b" ")
+        session.wait_frame()
+        # Drain both the frame already in flight at EOF and the paused redraw.
+        deadline = time.monotonic() + 0.4
+        while time.monotonic() < deadline:
+            session.read(0.05)
+        session.output = b""
+        session.read(0.2)
+        assert not session.output, "Looping ignored pause"
+        if audio:
+            session.send(b"\x05")
+            session.wait_for("Export saved:")
+            result = next((directory / "ascii-exports").glob("*.mp4"))
+            metadata = json.loads(subprocess.run(
+                ["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(result)],
+                capture_output=True, check=True).stdout)
+            assert abs(float(metadata["format"]["duration"]) - 1) < 0.15
+            assert any(s["codec_type"] == "audio" for s in metadata["streams"])
+        session.send(b"?")
+        session.wait_for("Loop: on")
+        session.send(b"l")
+        session.wait_for("Loop: off")
+        session.send(b"? ")
+        session.finish()
+        print(f"PASS: default looping restarts both clocks; pause and l toggle work (audio={audio})")
+
     fake_bin = directory / "bin"
     fake_bin.mkdir()
     fake_ffmpeg = fake_bin / "ffmpeg"
     fake_ffmpeg.write_text("#!/bin/sh\necho 'synthetic decoder failure' >&2\nexit 12\n")
     fake_ffmpeg.chmod(0o755)
-    session = Session(video, env={**os.environ, "PATH": str(fake_bin) + os.pathsep + os.environ["PATH"]})
+    session = Session(video, env={**plain_env, "PATH": str(fake_bin) + os.pathsep + os.environ["PATH"]})
     session.finish(expected=1)
     assert b"synthetic decoder failure" in session.output
     print("PASS: decoder failure restores terminal")

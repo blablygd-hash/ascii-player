@@ -1,8 +1,10 @@
 mod audio;
+mod capabilities;
 mod export;
 mod graphics;
 mod media;
 mod render;
+mod sixel;
 mod terminal;
 
 use audio::Player;
@@ -21,6 +23,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq)]
 pub enum ColorMode {
+    Auto,
     Mono,
     Ansi,
     Truecolor,
@@ -29,6 +32,7 @@ pub enum ColorMode {
 impl ColorMode {
     fn next(self) -> Self {
         match self {
+            Self::Auto => Self::Mono,
             Self::Mono => Self::Ansi,
             Self::Ansi => Self::Truecolor,
             Self::Truecolor => Self::Mono,
@@ -47,6 +51,7 @@ enum RendererMode {
     Auto,
     Text,
     Kitty,
+    Sixel,
 }
 
 #[derive(Parser, Debug)]
@@ -68,9 +73,12 @@ struct Args {
     /// ASCII density: 2 gives twice as many columns/rows and half-size glyphs
     #[arg(long, default_value_t = 1.0, value_parser = quality)]
     quality: f32,
-    /// Quality scaling uses Kitty graphics; text forces ordinary terminal text
+    /// Graphics backend (auto probes Kitty and Sixel support)
     #[arg(long, value_enum, default_value = "auto")]
     renderer: RendererMode,
+    /// Play once instead of looping (l toggles looping during playback)
+    #[arg(long)]
+    no_loop: bool,
     /// Monospace TTF/OTF for quality scaling (default: system monospace font)
     #[arg(long)]
     font: Option<PathBuf>,
@@ -80,7 +88,7 @@ struct Args {
     /// Rendered frames per second
     #[arg(short = 'f', long, default_value_t = 24, value_parser = clap::value_parser!(u16).range(5..=60))]
     fps: u16,
-    #[arg(short = 'c', long, value_enum, default_value = "truecolor")]
+    #[arg(short = 'c', long, value_enum, default_value = "auto")]
     color: ColorMode,
     /// Brightness, -1 to 1
     #[arg(long, default_value_t = 0.0, allow_hyphen_values = true, value_parser = brightness)]
@@ -152,10 +160,10 @@ fn run(args: Args) -> Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("An interactive terminal is required. Run: ascii-player video.mp4".into());
     }
-    let supports_quality = args.renderer == RendererMode::Kitty
-        || (args.renderer == RendererMode::Auto && graphics::supported());
-    if args.quality != 1.0 && !supports_quality {
-        return Err("Glyph scaling requires Kitty graphics. Use a compatible terminal, or --quality 1 with a smaller terminal font.".into());
+    if std::env::var("TERM").is_ok_and(|term| term == "dumb") {
+        return Err(
+            "An ANSI-compatible terminal is required (TERM=dumb cannot display animation)".into(),
+        );
     }
     let video = args.video.ok_or("Specify a video file: ascii video.mp4")?;
     let path = video
@@ -165,13 +173,38 @@ fn run(args: Args) -> Result<()> {
         return Err("The input must be a regular video file".into());
     }
     let info = MediaInfo::probe(&path)?;
+    eprintln!(
+        "Opening {}...",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    );
+    let mut terminal = Terminal::enter()?;
+    let mut capabilities = terminal.probe(Duration::from_millis(250))?;
+    let backend = select_renderer(
+        args.renderer,
+        &capabilities,
+        capabilities::multiplexer(),
+        capabilities
+            .screen_pixels(terminal::size(), terminal::pixel_size())
+            .is_some(),
+    );
+    let synchronized = capabilities.synchronized || args.renderer == RendererMode::Kitty;
+    let supports_quality = backend != RendererMode::Text;
+    let quality_fallback = args.quality != 1.0 && !supports_quality;
     let export_directory = args
         .export_dir
         .unwrap_or_else(|| path.parent().unwrap().join("ascii-exports"));
     let mut settings = Settings {
         width: args.width,
         fps: args.fps,
-        color: args.color,
+        color: if args.color == ColorMode::Auto {
+            if capabilities.kitty {
+                ColorMode::Truecolor
+            } else {
+                capabilities::automatic_color()
+            }
+        } else {
+            args.color
+        },
         brightness: args.brightness,
         contrast: args.contrast,
         volume: args.volume,
@@ -180,12 +213,8 @@ fn run(args: Args) -> Result<()> {
         ramp: 0,
         custom_ramp: args.chars,
         cell_aspect: args.cell_aspect,
-        quality: args.quality,
+        quality: if supports_quality { args.quality } else { 1.0 },
     };
-    eprintln!(
-        "Opening {}...",
-        path.file_name().unwrap_or_default().to_string_lossy()
-    );
     let mut player = Player::start(
         &path,
         args.audio_output.as_deref(),
@@ -195,15 +224,16 @@ fn run(args: Args) -> Result<()> {
     if info.has_audio && player.number("audio-out-params/samplerate")?.is_none() {
         return Err("Cannot open the audio device. Check system audio or try --audio-output pipewire / pulse.".into());
     }
-    let mut terminal = Terminal::enter()?;
     let mut graphics = if settings.quality != 1.0 {
-        Some(graphics::Graphics::new(args.font.as_deref())?)
+        Some(graphics_renderer(
+            args.font.as_deref(),
+            backend,
+            synchronized,
+            &mut terminal,
+        )?)
     } else {
         None
     };
-    if graphics.is_some() {
-        terminal.mark_graphics();
-    }
     let mut out = io::stdout().lock();
     terminal::set_title(&mut out, "ASCII Player")?;
     let mut size = terminal::size();
@@ -218,7 +248,10 @@ fn run(args: Args) -> Result<()> {
     let mut next = None;
     let mut paused = false;
     let mut help = false;
-    let mut quality_notice: Option<Instant> = None;
+    let mut quality_notice: Option<Instant> =
+        quality_fallback.then(|| Instant::now() + Duration::from_secs(3));
+    let mut looping = !args.no_loop;
+    let mut pass = 1_u64;
     let mut export: Option<export::Job> = None;
     let mut export_message = String::new();
     let mut export_reports = Vec::new();
@@ -278,7 +311,8 @@ fn run(args: Args) -> Result<()> {
                                 settings.cell_aspect,
                             ),
                             terminal_size: export_size,
-                            screen_pixels: terminal::pixel_size(),
+                            screen_pixels: capabilities
+                                .screen_pixels(export_size, terminal::pixel_size()),
                             font: args.font.clone(),
                             duration: info.duration,
                             has_audio: info.has_audio,
@@ -318,8 +352,12 @@ fn run(args: Args) -> Result<()> {
                         let new_quality = (settings.quality + delta).clamp(0.5, 4.0);
                         if new_quality != settings.quality {
                             if graphics.is_none() {
-                                graphics = Some(graphics::Graphics::new(args.font.as_deref())?);
-                                terminal.mark_graphics();
+                                graphics = Some(graphics_renderer(
+                                    args.font.as_deref(),
+                                    backend,
+                                    synchronized,
+                                    &mut terminal,
+                                )?);
                             }
                             settings.quality = new_quality;
                             settings.width = None;
@@ -335,6 +373,17 @@ fn run(args: Args) -> Result<()> {
                     settings.volume = settings.volume.saturating_sub(5)
                 }
                 Key::Char('m') => settings.muted = !settings.muted,
+                Key::Char('l') => {
+                    looping = !looping;
+                    terminal::set_title(
+                        &mut out,
+                        if looping {
+                            "ASCII Player | Loop enabled"
+                        } else {
+                            "ASCII Player | Loop disabled"
+                        },
+                    )?;
+                }
                 Key::Char('c') => settings.color = settings.color.next(),
                 Key::Char('i') => settings.invert = !settings.invert,
                 Key::Char('g') => {
@@ -393,7 +442,26 @@ fn run(args: Args) -> Result<()> {
         let new_size = terminal::size();
         if size != new_size {
             size = new_size;
+            if backend == RendererMode::Sixel && terminal::pixel_size().is_none() {
+                player.set("pause", true)?;
+                capabilities = terminal.probe(Duration::from_millis(250))?;
+            }
             restart = true;
+        }
+        if last_clock.elapsed() >= Duration::from_millis(20) {
+            position = player.position()?.unwrap_or(position);
+            last_clock = Instant::now();
+            if player.eof()? && seek.is_none() {
+                if looping {
+                    seek = Some(0.0);
+                    pass = pass.saturating_add(1);
+                    if export.is_none() {
+                        terminal::set_title(&mut out, &format!("ASCII Player | Loop {pass}"))?;
+                    }
+                } else if export.is_none() {
+                    break;
+                }
+            }
         }
         if restart || seek.is_some() {
             player.set("pause", true)?;
@@ -416,13 +484,6 @@ fn run(args: Args) -> Result<()> {
             player.set("pause", paused)?;
             last_clock = Instant::now() - Duration::from_secs(1);
             dirty = true;
-        }
-        if last_clock.elapsed() >= Duration::from_millis(20) {
-            position = player.position()?.unwrap_or(position);
-            last_clock = Instant::now();
-            if player.eof()? && export.is_none() {
-                break;
-            }
         }
         // Use mpv's playback position rather than an independent wall clock.
         // Discard overdue video frames while audio continues at normal speed.
@@ -447,19 +508,20 @@ fn run(args: Args) -> Result<()> {
                 if clear_before_draw {
                     graphics.invalidate_layout();
                 }
-                graphics.draw(
-                    &mut out,
-                    &frame.pixels,
-                    dims,
-                    size,
-                    terminal::pixel_size(),
-                    &settings,
-                )?;
+                let pixels = capabilities.screen_pixels(size, terminal::pixel_size());
+                if backend == RendererMode::Sixel {
+                    let raster = graphics.rasterize(&frame.pixels, dims, size, pixels, &settings);
+                    sixel::draw(&mut out, &raster, size, pixels, synchronized)?;
+                } else {
+                    graphics.draw(&mut out, &frame.pixels, dims, size, pixels, &settings)?;
+                }
             } else {
                 let mut update = Vec::new();
                 if clear_before_draw {
                     if let Some(graphics) = graphics.as_mut() {
-                        graphics::clear(&mut update)?;
+                        if backend == RendererMode::Kitty {
+                            graphics::clear(&mut update)?;
+                        }
                         graphics.invalidate_layout();
                     }
                     update.extend_from_slice(b"\x1b[2J");
@@ -468,12 +530,24 @@ fn run(args: Args) -> Result<()> {
                 if quality_notice.is_some() {
                     render::quality_notice(&mut update, size)?;
                 }
-                if help && !export_message.is_empty() {
-                    render::export_status(&mut update, size, &export_message)?;
+                if help {
+                    render::export_status(
+                        &mut update,
+                        size,
+                        &format!(
+                            "Loop: {}  {}",
+                            if looping { "on" } else { "off" },
+                            export_message
+                        ),
+                    )?;
                 }
-                out.write_all(terminal::BEGIN_UPDATE)?;
+                if synchronized {
+                    out.write_all(terminal::BEGIN_UPDATE)?;
+                }
                 out.write_all(&update)?;
-                out.write_all(terminal::END_UPDATE)?;
+                if synchronized {
+                    out.write_all(terminal::END_UPDATE)?;
+                }
             }
             out.flush()?;
             rendered += 1;
@@ -498,6 +572,42 @@ fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
+fn select_renderer(
+    requested: RendererMode,
+    caps: &capabilities::Capabilities,
+    multiplexed: bool,
+    has_pixels: bool,
+) -> RendererMode {
+    if requested != RendererMode::Auto {
+        return requested;
+    }
+    if multiplexed {
+        RendererMode::Text
+    } else if caps.kitty {
+        RendererMode::Kitty
+    } else if caps.sixel && has_pixels {
+        RendererMode::Sixel
+    } else {
+        RendererMode::Text
+    }
+}
+
+fn graphics_renderer(
+    font: Option<&std::path::Path>,
+    backend: RendererMode,
+    synchronized: bool,
+    terminal: &mut Terminal,
+) -> Result<graphics::Graphics> {
+    let mut graphics = graphics::Graphics::new(font)?;
+    graphics.set_synchronized(synchronized);
+    if backend == RendererMode::Sixel {
+        terminal.mark_sixel();
+    } else {
+        terminal.mark_graphics();
+    }
+    Ok(graphics)
+}
+
 fn export_outcome(outcome: export::Outcome) -> String {
     match outcome {
         export::Outcome::Saved(path) => format!("Export saved: {}", path.display()),
@@ -511,6 +621,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn graphics_selection_uses_replies_and_requires_sixel_geometry() {
+        let mut caps = capabilities::Capabilities::default();
+        assert_eq!(
+            select_renderer(RendererMode::Auto, &caps, false, true),
+            RendererMode::Text
+        );
+        caps.sixel = true;
+        assert_eq!(
+            select_renderer(RendererMode::Auto, &caps, false, false),
+            RendererMode::Text
+        );
+        assert_eq!(
+            select_renderer(RendererMode::Auto, &caps, false, true),
+            RendererMode::Sixel
+        );
+        caps.kitty = true;
+        assert_eq!(
+            select_renderer(RendererMode::Auto, &caps, false, false),
+            RendererMode::Kitty
+        );
+        assert_eq!(
+            select_renderer(RendererMode::Auto, &caps, true, true),
+            RendererMode::Text
+        );
+        assert_eq!(
+            select_renderer(RendererMode::Sixel, &caps, true, false),
+            RendererMode::Sixel
+        );
+    }
+
+    #[test]
     fn hotkey_command_and_automatic_default_width() {
         let args = Args::try_parse_from(["ascii", "keys"]).unwrap();
         assert!(matches!(args.action, Some(Action::Keys)));
@@ -518,6 +659,12 @@ mod tests {
         let args = Args::try_parse_from(["ascii", "video.mp4"]).unwrap();
         assert_eq!(args.video, Some(PathBuf::from("video.mp4")));
         assert_eq!(args.width, None);
+        assert!(!args.no_loop);
+        assert!(
+            Args::try_parse_from(["ascii", "video.mp4", "--no-loop"])
+                .unwrap()
+                .no_loop
+        );
         assert!(Args::try_parse_from(["ascii"]).is_err());
     }
 }

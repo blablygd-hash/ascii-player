@@ -16,15 +16,6 @@ use std::{
 pub const IMAGE_ID: u32 = 0x41534349;
 const IMAGE_IDS: [u32; 2] = [IMAGE_ID, IMAGE_ID + 1];
 
-pub fn supported() -> bool {
-    let term = std::env::var("TERM").unwrap_or_default();
-    let program = std::env::var("TERM_PROGRAM")
-        .unwrap_or_default()
-        .to_lowercase();
-    !std::env::var("TMUX").is_ok_and(|s| !s.is_empty())
-        && (term == "xterm-kitty" || program == "ghostty" || program == "wezterm")
-}
-
 pub fn clear(out: &mut impl Write) -> io::Result<()> {
     for id in IMAGE_IDS {
         delete_image(out, id)?;
@@ -39,6 +30,7 @@ fn delete_image(out: &mut impl Write, id: u32) -> io::Result<()> {
 struct Presenter {
     front: Option<u32>,
     clear_canvas: bool,
+    synchronized: bool,
 }
 
 impl Default for Presenter {
@@ -46,6 +38,7 @@ impl Default for Presenter {
         Self {
             front: None,
             clear_canvas: true,
+            synchronized: true,
         }
     }
 }
@@ -90,7 +83,9 @@ impl Presenter {
         // Synchronize only the short placement swap, never the large upload:
         // even a slow transfer must leave the last complete frame on screen.
         let mut commit = Vec::with_capacity(256);
-        commit.extend_from_slice(crate::terminal::BEGIN_UPDATE);
+        if self.synchronized {
+            commit.extend_from_slice(crate::terminal::BEGIN_UPDATE);
+        }
         if self.clear_canvas {
             // ED2 also destroys hidden Kitty images, including the just-loaded
             // back buffer. Blank only the text cells; image data must survive.
@@ -110,7 +105,9 @@ impl Presenter {
         if let Some(front) = self.front {
             delete_image(&mut commit, front)?;
         }
-        commit.extend_from_slice(crate::terminal::END_UPDATE);
+        if self.synchronized {
+            commit.extend_from_slice(crate::terminal::END_UPDATE);
+        }
         out.write_all(&commit)?;
         self.front = Some(back);
         self.clear_canvas = false;
@@ -158,6 +155,10 @@ impl Graphics {
 
     pub fn invalidate_layout(&mut self) {
         self.presenter.clear_canvas = true;
+    }
+
+    pub fn set_synchronized(&mut self, supported: bool) {
+        self.presenter.synchronized = supported;
     }
 
     fn prepare(&mut self, cell: (u32, u32)) {
@@ -267,7 +268,7 @@ impl Graphics {
                 let mask = &self.atlas[usize::from(ch - 32)];
                 let color = match settings.color {
                     ColorMode::Mono => [255; 3],
-                    ColorMode::Truecolor => color,
+                    ColorMode::Auto | ColorMode::Truecolor => color,
                     ColorMode::Ansi => {
                         color.map(|n| [0, 95, 135, 175, 215, 255][usize::from(n) * 5 / 255])
                     }
