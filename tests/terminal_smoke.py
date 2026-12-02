@@ -122,15 +122,18 @@ class Session:
             if time.monotonic() > deadline or self.process.poll() is not None:
                 raise AssertionError(f"Missing complete graphics frame: {self.output[-1500:]!r}")
 
-    def wait_sixel(self, timeout=7):
+    def wait_sixel(self, timeout=7, expected_size=None):
         deadline = time.monotonic() + timeout
+        observed_sizes = set()
         while True:
-            match = re.search(rb'\x1bP0;1;0q"1;1;(\d+);(\d+).*?\x1b\\\x1b\[H', self.output, re.DOTALL)
-            if match:
-                return (int(match[1]), int(match[2])), match[0][:-3]
+            for match in re.finditer(rb'\x1bP0;1;0q"1;1;(\d+);(\d+).*?\x1b\\\x1b\[H', self.output, re.DOTALL):
+                size = int(match[1]), int(match[2])
+                observed_sizes.add(size)
+                if expected_size is None or size == expected_size:
+                    return size, match[0][:-3]
             self.read()
             if time.monotonic() > deadline or self.process.poll() is not None:
-                raise AssertionError(f"Missing Sixel frame: {self.output[-1500:]!r}")
+                raise AssertionError(f"Missing Sixel frame (expected size={expected_size}, observed={sorted(observed_sizes)}): {self.output[-1500:]!r}")
 
     def finish(self, expected=0, timeout=8):
         deadline = time.monotonic() + timeout
@@ -377,9 +380,11 @@ with tempfile.TemporaryDirectory(prefix="ascii-player-test-") as temporary:
             print("SKIP: independent Sixel decoding (install libsixel-bin)")
         session.send(b" ")
         session.wait_sixel()
-        session.output = b""
+        # A completed old frame can still be queued in the PTY when resize is
+        # requested. Retain one deliberately: the resize check must wait for a
+        # complete frame with the new geometry, not the first frame received.
         session.resize(100, 32)
-        size, encoded = session.wait_sixel()
+        size, encoded = session.wait_sixel(expected_size=(800, 512))
         assert size == (800, 512) and session.probes >= 2, (size, session.probes)
         if shutil.which("sixel2png"):
             png = subprocess.run(["sixel2png"], input=encoded, capture_output=True, check=True).stdout
