@@ -30,11 +30,14 @@ cargo build --release --locked
 python3 tests/terminal_smoke.py
 python3 tests/install_smoke.py
 python3 tests/download_smoke.py
+python3 tests/network_smoke.py
 ```
 
 Terminal tests use the null audio output, so they won't play test tones through the speakers.
 
 URL tests use local fixtures and a controlled downloader; if yt-dlp is installed, they also exercise its real transfer and output templates with a local file. They don't depend on live sites. Check real site links separately when changing extractor options.
+
+The network suite runs local HTTP/HTTPS servers with a temporary test CA, real yt-dlp and mocked HTTPS DNS responses. It checks redirects, CDN hosts, fallback, cancellation and TLS rejection without contacting external sites. Use `ASCII_NETWORK_TESTS_REQUIRED=1` to fail instead of skipping when loopback sockets are unavailable; CI uses this mode. Restricted execution sandboxes may require running this suite from a normal terminal.
 
 ## Releases
 

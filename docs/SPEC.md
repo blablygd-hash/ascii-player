@@ -43,6 +43,12 @@ An HTTP(S) positional argument is passed to yt-dlp as a literal argument after `
 
 The player ignores yt-dlp configuration files, selects one playlist item and rejects live streams. yt-dlp chooses formats, downloads source audio/video, and merges separate tracks when necessary. Progress uses machine-readable `--progress-template` output; the final path comes from a JSON-escaped `--print after_move` template. A bounded message channel and bounded lines/diagnostics keep output handling finite. Size estimates, bytes, speed and ETA drive the loading screen; separate audio/video transfers may restart the percentage.
 
+With `--dns auto`, a failed download reporting a DNS error is retried once through a temporary loopback HTTP relay. Ordinary successful downloads and non-DNS errors do not start the relay. The relay resolves each target independently, so redirect and media/CDN hosts receive the same DNS handling. Failed public-name lookups use DNS-over-HTTPS (Cloudflare, then Google on transport/service errors); `--dns doh` starts with DoH and `--dns system` disables recovery. Explicit `--proxy` and nonempty HTTP(S)/ALL_PROXY environment settings take precedence and disable automatic DNS retry. Forced DoH rejects a proxy conflict rather than silently changing that route.
+
+The relay binds only to 127.0.0.1 on an ephemeral port with random per-download HTTP authentication. Credentials are passed through the downloader's proxy environment, removed from forwarded HTTP headers, and never sent to the origin. CONNECT tunnels forward encrypted bytes without TLS termination. Origin and DoH certificate checks remain enabled. Curl queries use HTTPS-only endpoints and fixed bootstrap addresses for resolver hosts, preserving TLS hostname verification even if system DNS is unavailable. EDNS client subnet is disabled. IP literals and known local names/suffixes use system resolution; private/split-DNS installations can select system mode.
+
+Positive DNS answers are validated against the question/type, filtered to actual A/AAAA addresses, bounded and cached for at most their TTL or 300 seconds. Negative results have a short cache; the cache holds at most 256 names. NXDOMAIN from the HTTPS resolver is reported without querying a different provider to override it. The relay limits active connections and header size, bounds DNS, connect and idle waits, and stops its Curl helpers and sockets on cancellation. It writes no system resolver configuration or persistent DNS cache. Socket-restricted environments receive a clear recovery-start error and can use system mode.
+
 Hostname-resolution failures receive a dedicated system/router/VPN DNS diagnostic and show the final error without repeated retry warnings. They do not suggest updating the extractor as a DNS fix. Other downloader errors retain their diagnostic details.
 
 Playback starts after download/postprocessing finishes, reusing the local decoder, audio clock and controls. The loading screen supports resize, `q`, Ctrl+C and handled signals. yt-dlp runs in a separate process group; cancellation or an error stops its downloader, FFmpeg and JavaScript helpers. Both output streams are drained before the child is reaped, preserving the final filename and retaining the group ID during cleanup.
@@ -132,6 +138,7 @@ Pipe writes are nonblocking and check cancellation under encoder backpressure. E
 | `src/main.rs` | CLI, controls, and playback loop |
 | `src/media.rs` | FFprobe, FFmpeg decoding, frame queue, and child cleanup |
 | `src/download.rs` | URL resolution, yt-dlp progress, temporary sources and downloader process groups |
+| `src/network.rs` | Download-scoped HTTP relay, DNS-over-HTTPS recovery, caching and connection cleanup |
 | `src/audio.rs` | libmpv client API wrapper |
 | `src/render.rs` | Grid sizing, tone adjustment, character mapping, text rendering, and help |
 | `src/graphics.rs` | Glyph rasterization and double-buffered graphics presentation |
@@ -164,6 +171,7 @@ Rust tests and `tests/terminal_smoke.py` cover:
 - Terminal restoration after decoder failures, Ctrl+C, and SIGTERM.
 - URL argument handling, progress with known/unknown sizes, cancellation of downloader helpers and temporary-source cleanup.
 - URL export persistence, missing downloader diagnostics, download errors and actual yt-dlp output templates via an offline transfer.
+- Loopback HTTP/HTTPS relay tests, redirected CDN names, one DNS retry, backup DoH provider, TLS rejection and cancellation of in-flight DNS helpers.
 - Release archive contents, architecture, version and reproducible packaging.
 - Installation and updates in paths containing spaces, checksums, failed downloads and command collisions.
 - Unsupported platform rejection, version-pinned downloads and optional dependency installation.

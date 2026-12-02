@@ -139,7 +139,20 @@ Install a **current yt-dlp** using its [installation guide](https://github.com/y
 
 Site support and availability depend on yt-dlp, the site's current behavior and whether the video is accessible. The player runs yt-dlp with isolated command options, so its user configuration isn't loaded and it doesn't automatically read browser cookies. If a link fails, the error from yt-dlp is reported.
 
-If the error says `DNS lookup failed` or `Failed to resolve`, check name resolution in your normal terminal with `getent ahostsv4 www.youtube.com`. A browser may still work because it uses DNS-over-HTTPS or a separate proxy. Check the system/router DNS settings and DNS routing in an active VPN; updating yt-dlp won't fix a hostname-resolution failure. The player reports DNS failures separately and omits repeated retry warnings.
+DNS recovery is automatic by default. The first attempt uses the ordinary connection. If it fails specifically because a hostname cannot be resolved, the player retries once through a temporary, authenticated relay on `127.0.0.1`. The relay tries system DNS, then verified DNS-over-HTTPS through Cloudflare, with Google as a backup when the first service cannot be reached. This covers the page, redirects, separate media/CDN hosts and HTTP(S) downloads handled by yt-dlp. It requires `curl` for the HTTPS DNS queries.
+
+```sh
+ascii "https://example.com/video"                 # automatic DNS recovery
+ascii "https://example.com/video" --dns system    # system DNS only
+ascii "https://example.com/video" --dns doh       # HTTPS DNS from the first attempt
+ascii "https://example.com/video" --proxy "http://127.0.0.1:PORT"
+```
+
+The player never changes the computer's DNS settings or requires administrator privileges for recovery. HTTPS video remains encrypted end to end; certificate verification stays enabled. Only hostnames, not video URLs or cookies, are sent to the public DNS provider. IP addresses, single-label names and known local suffixes such as `.local` and `.lan` continue using system resolution. Answers are cached briefly for this download, with no persistent DNS cache. For private/split-DNS networks, use `--dns system`.
+
+An explicit `--proxy` or proxy environment setting takes priority: automatic recovery won't replace its route. `--proxy ""` disables proxy environment settings and recovery. Forced `--dns doh` cannot be combined with a proxy. The temporary relay closes after download, cancellation or failure. Recovery cannot fix missing permissions, required logins, unavailable videos, or other non-DNS errors.
+
+If the error still says `DNS lookup failed` or `Failed to resolve`, check name resolution in your normal terminal with `getent ahostsv4 www.youtube.com`. A browser may still work because it uses DNS-over-HTTPS or a separate proxy. Updating yt-dlp won't fix a system hostname-resolution failure. Repeated retry warnings are condensed in the final error.
 
 ## Quality
 
@@ -240,9 +253,10 @@ cargo build --release --locked
 python3 tests/terminal_smoke.py
 python3 tests/install_smoke.py
 python3 tests/download_smoke.py
+python3 tests/network_smoke.py
 ```
 
-Tests cover decoding, audio timing, looping, terminal capability replies, keyboard controls, resizing, frame presentation, MP4 export, cancellation, cleanup after errors, and offline installation of actual release archives. URL checks cover progress, downloader/helper cancellation, temporary source cleanup and saved exports. When yt-dlp is installed, an offline transfer through its actual CLI checks the progress and final-path protocol. These tests don't contact YouTube or TikTok. Audio tests use `ao=null` and don't play through the speakers. Install `libsixel-bin` (or `libsixel` on Arch) to also check Sixel output with the independent `sixel2png` decoder; CI includes it.
+Tests cover decoding, audio timing, looping, terminal capability replies, keyboard controls, resizing, frame presentation, MP4 export, cancellation, cleanup after errors, and offline installation of actual release archives. URL checks cover progress, downloader/helper cancellation, temporary source cleanup and saved exports. When yt-dlp is installed, an offline transfer through its actual CLI checks the progress and final-path protocol. Network integration checks use loopback HTTP/HTTPS servers, real yt-dlp and mocked DoH replies to check DNS recovery, a backup provider, redirects and TLS validation. They need yt-dlp, OpenSSL and permission to open local sockets; restricted sandboxes skip these checks, and CI requires them. These tests don't contact YouTube or TikTok. Audio tests use `ao=null` and don't play through the speakers. Install `libsixel-bin` (or `libsixel` on Arch) to also check Sixel output with the independent `sixel2png` decoder; CI includes it.
 
 See the [technical specification](docs/SPEC.md), [contributing guide](CONTRIBUTING.md), and [changelog](CHANGELOG.md).
 

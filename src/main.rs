@@ -4,6 +4,7 @@ mod download;
 mod export;
 mod graphics;
 mod media;
+mod network;
 mod render;
 mod sixel;
 mod terminal;
@@ -114,6 +115,12 @@ struct Args {
     /// mpv audio output, e.g. pipewire, pulse, null (default: auto)
     #[arg(long)]
     audio_output: Option<String>,
+    /// URL DNS handling: auto retries DNS failures; system disables recovery; doh uses HTTPS DNS
+    #[arg(long, value_enum, default_value = "auto")]
+    dns: network::DnsMode,
+    /// HTTP(S)/SOCKS proxy for URLs (overrides automatic DNS recovery); empty disables proxies
+    #[arg(long, allow_hyphen_values = true)]
+    proxy: Option<String>,
 }
 
 fn bounded(value: &str, min: f32, max: f32) -> std::result::Result<f32, String> {
@@ -168,7 +175,8 @@ fn run(args: Args) -> Result<()> {
     }
     let video = args.video.ok_or("Specify a video file: ascii video.mp4")?;
     let mut terminal = Terminal::enter()?;
-    let Some(source) = download::resolve(&video, &mut terminal)? else {
+    let Some(source) = download::resolve(&video, &mut terminal, args.dns, args.proxy.as_deref())?
+    else {
         return Ok(());
     };
     let path = source.path.clone();

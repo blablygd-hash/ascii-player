@@ -24,12 +24,12 @@ URL = "https://www.youtube.com/watch?v=fixture&list=playlist&literal=$(false)"
 
 
 class Session:
-    def __init__(self, source, cwd, env):
+    def __init__(self, source, cwd, env, extra=()):
         self.master, self.slave = pty.openpty()
         self.resize(120, 40)
         self.original = termios.tcgetattr(self.slave)
         self.output = b""
-        self.process = subprocess.Popen([str(BINARY), source, "--audio-output", "null", "--no-loop"],
+        self.process = subprocess.Popen([str(BINARY), source, "--audio-output", "null", "--no-loop", *extra],
                                         stdin=self.slave, stdout=self.slave, stderr=self.slave, cwd=cwd, env=env)
 
     def resize(self, cols, rows):
@@ -224,6 +224,22 @@ class DownloadTests(unittest.TestCase):
         session.send(b"q")
         session.finish()
         self.assert_clean()
+
+    def test_explicit_and_environment_proxies_prevent_automatic_dns_override(self):
+        for explicit in (True, False):
+            with self.subTest(explicit=explicit):
+                self.env['TEST_MODE'] = 'dns'
+                extra = ('--proxy', 'http://127.0.0.1:45678') if explicit else ()
+                if not explicit:
+                    self.env['https_proxy'] = 'http://127.0.0.1:45678'
+                session = Session(URL, self.case, self.env, extra=extra)
+                session.finish(code=1)
+                self.assertIn(b'DNS lookup failed', session.output)
+                self.assertNotIn(b'Retrying with HTTPS DNS recovery', session.output)
+                if explicit:
+                    args = json.loads(self.arguments.read_text())
+                    self.assertEqual(args[args.index('--proxy') + 1], 'http://127.0.0.1:45678')
+                self.assert_clean()
 
     @unittest.skipUnless(REAL_YTDLP, "Install yt-dlp for the actual downloader protocol check")
     def test_actual_yt_dlp_progress_and_final_path_offline(self):

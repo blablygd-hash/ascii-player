@@ -1,6 +1,8 @@
 //! Resolve URLs to temporary local media, then reuse the ordinary player.
 use crate::{
-    Result, render,
+    Result,
+    network::{self, DnsMode, Relay},
+    render,
     terminal::{self, Key, Terminal},
 };
 use std::{
@@ -45,9 +47,14 @@ pub fn url(input: &Path) -> Result<Option<&str>> {
     Ok(Some(text))
 }
 
-pub fn resolve(input: &Path, terminal: &mut Terminal) -> Result<Option<Source>> {
+pub fn resolve(
+    input: &Path,
+    terminal: &mut Terminal,
+    dns: DnsMode,
+    proxy: Option<&str>,
+) -> Result<Option<Source>> {
     if let Some(url) = url(input)? {
-        return download(url, terminal);
+        return download(url, terminal, dns, proxy);
     }
     let path = input
         .canonicalize()
@@ -112,7 +119,13 @@ fn bytes(value: f64) -> String {
     unreachable!()
 }
 
-fn draw(progress: Option<Progress>, finalizing: bool, tick: usize, clear: bool) -> Result<()> {
+fn draw(
+    progress: Option<Progress>,
+    finalizing: bool,
+    tick: usize,
+    clear: bool,
+    notice: Option<&str>,
+) -> Result<()> {
     let (cols, rows) = terminal::size();
     let spinner = ['|', '/', '-', '\\'][tick % 4];
     let bar = if finalizing {
@@ -136,7 +149,7 @@ fn draw(progress: Option<Progress>, finalizing: bool, tick: usize, clear: bool) 
             }
             text
         })
-        .unwrap_or_else(|| "Fetching video information...".into());
+        .unwrap_or_else(|| notice.unwrap_or("Fetching video information...").to_owned());
     let top = rows.saturating_sub(4) / 2;
     let lines: Vec<_> = [
         "ASCII Player | Online video".to_owned(),
@@ -196,7 +209,12 @@ fn read_lines(mut pipe: impl Read, sender: SyncSender<String>) {
 }
 
 impl Downloader {
-    fn start(url: &str, directory: &Path) -> Result<Self> {
+    fn start(
+        url: &str,
+        directory: &Path,
+        proxy: Option<&str>,
+        relay: Option<&Relay>,
+    ) -> Result<Self> {
         let help = Command::new("yt-dlp").args(["--ignore-config", "--help"]).output()
             .map_err(|error| format!("Online videos need yt-dlp. Install it and a supported JavaScript runtime for YouTube (recommended: Deno): {error}"))?;
         if !help.status.success() {
@@ -208,6 +226,7 @@ impl Downloader {
             "--ignore-config", "--no-playlist", "--playlist-items", "1", "--no-simulate",
             "--newline", "--progress", "--color", "never", "--no-cache-dir",
             "--socket-timeout", "15", "--retries", "3", "--fragment-retries", "3",
+            "--extractor-retries", "1",
             "--match-filter", "!is_live", "--merge-output-format", "mkv",
             "--progress-template", "download:ASCII_PROGRESS:%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s",
             "--progress-template", "postprocess:ASCII_POSTPROCESS:%(progress.status)s",
@@ -221,6 +240,11 @@ impl Downloader {
         // versions that support external JavaScript runtimes.
         if help.contains("--js-runtimes") {
             command.args(["--js-runtimes", "node"]);
+        }
+        if let Some(proxy) = proxy {
+            command.args(["--proxy", proxy]);
+        } else if let Some(relay) = relay {
+            relay.configure(&mut command);
         }
         let child = command
             .arg("--")
@@ -280,18 +304,22 @@ impl Drop for Downloader {
     }
 }
 
-fn failure_message(diagnostic: &str) -> String {
+fn is_dns_failure(diagnostic: &str) -> bool {
     let lower = diagnostic.to_ascii_lowercase();
-    let dns_failure = [
+    [
         "failed to resolve",
         "name or service not known",
         "temporary failure in name resolution",
         "getaddrinfo failed",
         "nodename nor servname provided",
+        "dns lookup failed",
     ]
     .iter()
-    .any(|message| lower.contains(message));
-    if dns_failure {
+    .any(|message| lower.contains(message))
+}
+
+fn failure_message(diagnostic: &str) -> String {
+    if is_dns_failure(diagnostic) {
         let detail = diagnostic
             .lines()
             .rev()
@@ -316,13 +344,29 @@ fn failure_message(diagnostic: &str) -> String {
     }
 }
 
-fn download(url: &str, terminal: &mut Terminal) -> Result<Option<Source>> {
+fn download(
+    url: &str,
+    terminal: &mut Terminal,
+    dns: DnsMode,
+    proxy: Option<&str>,
+) -> Result<Option<Source>> {
+    let external_proxy = proxy.is_some() || network::has_proxy();
+    if dns == DnsMode::Doh && external_proxy {
+        return Err("--dns doh cannot replace an explicit/environment proxy. Use --dns auto or --dns system with your proxy".into());
+    }
     let directory = tempfile::Builder::new()
         .prefix("ascii-download-")
         .tempdir()?;
     terminal::set_title(&mut io::stdout(), "ASCII Player | Downloading")?;
-    draw(None, false, 0, true)?;
-    let mut downloader = Downloader::start(url, directory.path())?;
+    draw(None, false, 0, true, None)?;
+    let mut relay = if dns == DnsMode::Doh {
+        Some(Relay::start(dns).map_err(|error| format!("Cannot start local DNS relay: {error}"))?)
+    } else {
+        None
+    };
+    let mut retried = dns == DnsMode::Doh;
+    let mut notice = None;
+    let mut downloader = Downloader::start(url, directory.path(), proxy, relay.as_ref())?;
     let mut progress = None;
     let mut finalizing = false;
     let mut filename = None;
@@ -366,13 +410,33 @@ fn download(url: &str, terminal: &mut Terminal) -> Result<Option<Source>> {
         if closed && let Some(status) = downloader.child.try_wait()? {
             downloader.finished = true;
             if !status.success() {
+                if dns == DnsMode::Auto
+                    && !retried
+                    && !external_proxy
+                    && is_dns_failure(&diagnostic)
+                {
+                    drop(downloader);
+                    relay = Some(Relay::start(DnsMode::Auto).map_err(|error| format!("{}\nAutomatic DNS recovery could not start a local relay: {error}. Use --dns system to disable recovery.", failure_message(&diagnostic)))?);
+                    retried = true;
+                    notice = Some("Retrying with HTTPS DNS recovery...");
+                    progress = None;
+                    finalizing = false;
+                    filename = None;
+                    diagnostic.clear();
+                    draw(None, false, tick, true, notice)?;
+                    downloader = Downloader::start(url, directory.path(), None, relay.as_ref())?;
+                    continue;
+                }
+                if let Some(error) = relay.as_ref().and_then(Relay::last_error) {
+                    diagnostic.push_str(&format!("\nERROR: {error}"));
+                }
                 return Err(failure_message(&diagnostic).into());
             }
             break;
         }
         let new_size = terminal::size();
         if new_size != size || last_draw.elapsed() >= Duration::from_millis(100) {
-            draw(progress, finalizing, tick, new_size != size)?;
+            draw(progress, finalizing, tick, new_size != size, notice)?;
             size = new_size;
             tick += 1;
             last_draw = Instant::now();

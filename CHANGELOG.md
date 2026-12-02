@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Retry DNS failures through a download-scoped DNS-over-HTTPS relay, including redirects and CDN hosts, without changing system DNS.
+- Add `--dns auto|system|doh`, proxy selection, DNS caching and loopback HTTP/HTTPS recovery checks.
 - Diagnose DNS lookup failures separately from video/extractor errors and condense repeated retry warnings.
 - Play HTTP(S) links through yt-dlp, including YouTube/TikTok links supported by the installed extractor.
 - Show temporary download progress, allow cancellation, clean downloaded sources and retain exported MP4s.
