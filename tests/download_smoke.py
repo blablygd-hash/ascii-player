@@ -91,6 +91,10 @@ if mode in ('hang', 'orphan'):
 if mode == 'error':
     print('ERROR: HTTP Error 404: video not found', file=sys.stderr, flush=True)
     raise SystemExit(1)
+if mode == 'dns':
+    print("WARNING: Failed to resolve 'www.youtube.com'. Retrying (1/3)...", file=sys.stderr, flush=True)
+    print("ERROR: [youtube] Failed to resolve 'www.youtube.com': Name or service not known", file=sys.stderr, flush=True)
+    raise SystemExit(1)
 if mode == 'empty':
     raise SystemExit(0)
 if mode == 'malformed':
@@ -191,7 +195,7 @@ class DownloadTests(unittest.TestCase):
                         self.assertEqual(path.read_text().split()[2], "Z", f"Download helper {pid} is still running")
 
     def test_failures_restore_terminal_and_remove_partial_download(self):
-        for mode in ("error", "empty", "malformed", "outside"):
+        for mode in ("error", "dns", "empty", "malformed", "outside"):
             with self.subTest(mode=mode):
                 self.env["TEST_MODE"] = mode
                 session = Session(URL, self.case, self.env)
@@ -201,6 +205,10 @@ class DownloadTests(unittest.TestCase):
                 self.assertTrue(self.media.is_file())
                 if mode == "error":
                     self.assertIn(b"HTTP Error 404", session.output)
+                if mode == "dns":
+                    self.assertIn(b"DNS lookup failed", session.output)
+                    self.assertNotIn(b"Retrying (1/3)", session.output)
+                    self.assertNotIn(b"Check the URL and update", session.output)
 
     def test_missing_dependency_is_reported_without_affecting_local_files(self):
         self.mock.unlink()

@@ -139,6 +139,8 @@ Install a **current yt-dlp** using its [installation guide](https://github.com/y
 
 Site support and availability depend on yt-dlp, the site's current behavior and whether the video is accessible. The player runs yt-dlp with isolated command options, so its user configuration isn't loaded and it doesn't automatically read browser cookies. If a link fails, the error from yt-dlp is reported.
 
+If the error says `DNS lookup failed` or `Failed to resolve`, check name resolution in your normal terminal with `getent ahostsv4 www.youtube.com`. A browser may still work because it uses DNS-over-HTTPS or a separate proxy. Check the system/router DNS settings and DNS routing in an active VPN; updating yt-dlp won't fix a hostname-resolution failure. The player reports DNS failures separately and omits repeated retry warnings.
+
 ## Quality
 
 `--quality` ranges from `0.5` to `4`, with a default of `1`. Up and Down change it in steps of `0.25`.

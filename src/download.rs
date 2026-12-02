@@ -280,6 +280,42 @@ impl Drop for Downloader {
     }
 }
 
+fn failure_message(diagnostic: &str) -> String {
+    let lower = diagnostic.to_ascii_lowercase();
+    let dns_failure = [
+        "failed to resolve",
+        "name or service not known",
+        "temporary failure in name resolution",
+        "getaddrinfo failed",
+        "nodename nor servname provided",
+    ]
+    .iter()
+    .any(|message| lower.contains(message));
+    if dns_failure {
+        let detail = diagnostic
+            .lines()
+            .rev()
+            .find(|line| line.starts_with("ERROR:"))
+            .or_else(|| {
+                diagnostic
+                    .lines()
+                    .rev()
+                    .find(|line| !line.trim().is_empty())
+            })
+            .unwrap_or_default();
+        format!(
+            "DNS lookup failed: the system could not resolve the video server's address.\n\
+             Check system/router DNS and VPN DNS routing. Your browser may use a separate DNS-over-HTTPS resolver.\n\
+             Updating yt-dlp will not fix this DNS error.\n{detail}"
+        )
+    } else {
+        format!(
+            "yt-dlp could not download this video.\n{}",
+            diagnostic.trim()
+        )
+    }
+}
+
 fn download(url: &str, terminal: &mut Terminal) -> Result<Option<Source>> {
     let directory = tempfile::Builder::new()
         .prefix("ascii-download-")
@@ -330,11 +366,7 @@ fn download(url: &str, terminal: &mut Terminal) -> Result<Option<Source>> {
         if closed && let Some(status) = downloader.child.try_wait()? {
             downloader.finished = true;
             if !status.success() {
-                return Err(format!(
-                    "yt-dlp could not download this video. Check the URL and update yt-dlp.\n{}",
-                    diagnostic.trim()
-                )
-                .into());
+                return Err(failure_message(&diagnostic).into());
             }
             break;
         }
@@ -361,6 +393,18 @@ fn download(url: &str, terminal: &mut Terminal) -> Result<Option<Source>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dns_failure_explains_network_cause_without_repeating_retries() {
+        let diagnostic = "WARNING: Failed to resolve 'www.youtube.com'. Retrying (1/3)...\nERROR: [youtube] Failed to resolve 'www.youtube.com': Name or service not known\n";
+        let message = failure_message(diagnostic);
+        assert!(message.starts_with("DNS lookup failed:"));
+        assert!(message.contains("DNS-over-HTTPS"));
+        assert!(!message.contains("Retrying"));
+        assert!(!message.contains("Check the URL and update"));
+        let message = failure_message("ERROR: HTTP Error 404: video not found");
+        assert!(message.contains("HTTP Error 404"));
+        assert!(!message.contains("DNS lookup failed"));
+    }
     #[test]
     fn recognizes_urls_without_changing_local_paths() {
         for text in [
