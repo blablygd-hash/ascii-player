@@ -4,7 +4,7 @@ This document describes the current implementation of ASCII Player 0.2.0.
 
 ## Scope
 
-A local video player for Linux that displays ASCII animation with source audio and adjustable rendering. It also exports the entire input as an ASCII MP4.
+A video player for Linux that displays ASCII animation with source audio and adjustable rendering. It opens local files or downloads HTTP(S) links through yt-dlp, and exports the entire input as an ASCII MP4.
 
 ```sh
 ascii video.mp4
@@ -14,7 +14,7 @@ ascii keys
 
 The compiled binary is `ascii-player`. The installation instructions add `ascii` as a symlink to it.
 
-Inputs must be local files with a known duration and codecs supported by the installed FFmpeg and libmpv. MP4, MKV, WebM, MOV, AVI and animated GIF have playback integration checks. Input is detected by content, with no extension whitelist. GIF has no audio and uses the ordinary playback clock, seeking and looping. Embedded GIF loop metadata does not override the player's loop controls; export converts one pass to silent MP4.
+Playback uses local files, including temporarily downloaded URL sources, with a known duration and codecs supported by the installed FFmpeg and libmpv. MP4, MKV, WebM, MOV, AVI and animated GIF have playback integration checks. Input is detected by content, with no extension whitelist. GIF has no audio and uses the ordinary playback clock, seeking and looping. Embedded GIF loop metadata does not override the player's loop controls; export converts one pass to silent MP4.
 
 Duration comes from valid format metadata, then video stream metadata, then stream duration ticks and time base. Invalid or unavailable format duration doesn't hide a usable stream duration. The decoder selects the first video track that isn't cover art. The main use case is a file with a single video track.
 
@@ -36,6 +36,16 @@ Automatic graphics mode is disabled under tmux and GNU screen. `--renderer text|
 libmpv is loaded dynamically. The `mpv` executable isn't launched for playback. MP4 export needs FFmpeg's `libx264` and `aac` encoders.
 
 Rust dependencies are listed in `Cargo.toml` and pinned in `Cargo.lock`.
+
+## URL sources
+
+An HTTP(S) positional argument is passed to yt-dlp as a literal argument after `--`. Local paths retain their existing handling, including non-UTF-8 paths. URL downloads require a current yt-dlp; YouTube also needs supported EJS components and a JavaScript runtime. Deno is enabled by yt-dlp by default; Node is enabled when the installed yt-dlp exposes `--js-runtimes`.
+
+The player ignores yt-dlp configuration files, selects one playlist item and rejects live streams. yt-dlp chooses formats, downloads source audio/video, and merges separate tracks when necessary. Progress uses machine-readable `--progress-template` output; the final path comes from a JSON-escaped `--print after_move` template. A bounded message channel and bounded lines/diagnostics keep output handling finite. Size estimates, bytes, speed and ETA drive the loading screen; separate audio/video transfers may restart the percentage.
+
+Playback starts after download/postprocessing finishes, reusing the local decoder, audio clock and controls. The loading screen supports resize, `q`, Ctrl+C and handled signals. yt-dlp runs in a separate process group; cancellation or an error stops its downloader, FFmpeg and JavaScript helpers. Both output streams are drained before the child is reaped, preserving the final filename and retaining the group ID during cleanup.
+
+Sources live in a private temporary directory until playback and background exports stop. A reported final filename must resolve to a file inside that directory. The temporary source is removed on exit or failure. URL exports default to `ascii-exports` in the launch directory, so they survive temporary-source deletion. `--export-dir` overrides the output location. There is no persistent download cache, streaming playback before completion, browser-cookie integration or login UI.
 
 ## Distribution and installation
 
@@ -105,7 +115,7 @@ Ctrl+E starts one background conversion of the entire input from the beginning. 
 
 A separate decoder feeds the same glyph rasterizer used for graphics playback. FFmpeg encodes its RGB frames as H.264 and the first source audio track as AAC. Playback volume and mute don't affect exported audio. Inputs without audio produce MP4 files without an audio track.
 
-Output goes into `ascii-exports` beside the input, or a directory set by `--export-dir`. Encoding writes to a temporary file. Only a completed MP4 is published to its final name, and existing files are preserved by choosing a numbered name.
+Output goes into `ascii-exports` beside a local input, the current directory's `ascii-exports` for a URL source, or a directory set by `--export-dir`. Encoding writes to a temporary file. Only a completed MP4 is published to its final name, and existing files are preserved by choosing a numbered name.
 
 An export-only progress bar overlays the bottom terminal row and updates while playback is paused. It adapts to the window width and disappears on completion, cancellation or failure. Text mode redraws the picture and clears exposed borders; Kitty and Sixel compose the bar into a bounded display canvas, preserving the video placement. Export uses the clean rasterizer, so the bar never appears in the MP4. Progress changes trigger redraws independently of playback frames. The bar also appears in help; progress and the resulting path appear in the window title.
 
@@ -119,6 +129,7 @@ Pipe writes are nonblocking and check cancellation under encoder backpressure. E
 | --- | --- |
 | `src/main.rs` | CLI, controls, and playback loop |
 | `src/media.rs` | FFprobe, FFmpeg decoding, frame queue, and child cleanup |
+| `src/download.rs` | URL resolution, yt-dlp progress, temporary sources and downloader process groups |
 | `src/audio.rs` | libmpv client API wrapper |
 | `src/render.rs` | Grid sizing, tone adjustment, character mapping, text rendering, and help |
 | `src/graphics.rs` | Glyph rasterization and double-buffered graphics presentation |
@@ -149,6 +160,8 @@ Rust tests and `tests/terminal_smoke.py` cover:
 - Silent inputs, odd raster dimensions, and output filename collisions.
 - Cancellation under encoder backpressure, export errors, and playback EOF.
 - Terminal restoration after decoder failures, Ctrl+C, and SIGTERM.
+- URL argument handling, progress with known/unknown sizes, cancellation of downloader helpers and temporary-source cleanup.
+- URL export persistence, missing downloader diagnostics, download errors and actual yt-dlp output templates via an offline transfer.
 - Release archive contents, architecture, version and reproducible packaging.
 - Installation and updates in paths containing spaces, checksums, failed downloads and command collisions.
 - Unsupported platform rejection, version-pinned downloads and optional dependency installation.
@@ -157,6 +170,6 @@ Audio tests use the null output. Real audio playback has been checked on the dev
 
 ## Current limits
 
-There are no network inputs, playlists, track selectors, saved presets, GIF export, or Windows support. Binary archives are provided for GNU/Linux x86_64 and ARM64; distribution-specific packages such as DEB, RPM and AUR packages are not provided.
+There is no streaming playback before a URL download completes, playlist navigation, live streams, track selectors, saved presets, GIF export, or Windows support. Binary archives are provided for GNU/Linux x86_64 and ARM64; distribution-specific packages such as DEB, RPM and AUR packages are not provided.
 
 Possible follow-up work includes desktop testing in additional terminals, saved settings, playlists, and GIF export.

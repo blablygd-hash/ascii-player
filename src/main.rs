@@ -1,5 +1,6 @@
 mod audio;
 mod capabilities;
+mod download;
 mod export;
 mod graphics;
 mod media;
@@ -62,7 +63,7 @@ enum RendererMode {
     about = "ASCII video playback with audio. Press ? for controls, q to quit."
 )]
 struct Args {
-    /// Local video or animated GIF (formats and codecs supported by FFmpeg)
+    /// Local video/GIF or an HTTP(S) URL (YouTube, TikTok, etc.; requires yt-dlp)
     #[arg(required = true)]
     video: Option<PathBuf>,
     #[command(subcommand)]
@@ -82,7 +83,7 @@ struct Args {
     /// Monospace TTF/OTF for quality scaling (default: system monospace font)
     #[arg(long)]
     font: Option<PathBuf>,
-    /// MP4 export folder (default: ascii-exports next to the input file)
+    /// MP4 export folder (default: ascii-exports beside local input, or in the current directory for URLs)
     #[arg(long)]
     export_dir: Option<PathBuf>,
     /// Rendered frames per second
@@ -166,18 +167,18 @@ fn run(args: Args) -> Result<()> {
         );
     }
     let video = args.video.ok_or("Specify a video file: ascii video.mp4")?;
-    let path = video
-        .canonicalize()
-        .map_err(|e| format!("Cannot open {}: {e}", video.display()))?;
-    if !path.is_file() {
-        return Err("The input must be a regular video file".into());
-    }
+    let mut terminal = Terminal::enter()?;
+    let Some(source) = download::resolve(&video, &mut terminal)? else {
+        return Ok(());
+    };
+    let path = source.path.clone();
     let info = MediaInfo::probe(&path)?;
     eprintln!(
         "Opening {}...",
         path.file_name().unwrap_or_default().to_string_lossy()
     );
-    let mut terminal = Terminal::enter()?;
+    io::stdout().write_all(b"\x1b[0m\x1b[40m\x1b[2J\x1b[H")?;
+    io::stdout().flush()?;
     let mut capabilities = terminal.probe(Duration::from_millis(250))?;
     let backend = select_renderer(
         args.renderer,
@@ -192,7 +193,7 @@ fn run(args: Args) -> Result<()> {
     let quality_fallback = args.quality != 1.0 && !supports_quality;
     let export_directory = args
         .export_dir
-        .unwrap_or_else(|| path.parent().unwrap().join("ascii-exports"));
+        .unwrap_or_else(|| source.export_directory.clone());
     let mut settings = Settings {
         width: args.width,
         fps: args.fps,

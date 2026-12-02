@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Play HTTP(S) links through yt-dlp, including YouTube/TikTok links supported by the installed extractor.
+- Show temporary download progress, allow cancellation, clean downloaded sources and retain exported MP4s.
 - Keep video playing behind `h` / `?` help, with hotkeys at the top and bottom of the window.
 - Add GIF and other input-format regression checks, short-animation EOF handling, and duration metadata fallbacks.
 - Show a temporary MP4 export progress bar in text, Kitty and Sixel playback, including while paused.

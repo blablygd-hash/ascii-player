@@ -29,10 +29,10 @@ as_root() {
 
 install_dependencies() {
     if command -v pacman >/dev/null 2>&1; then
-        as_root pacman -S --needed --noconfirm ffmpeg mpv fontconfig ttf-dejavu
+        as_root pacman -S --needed --noconfirm ffmpeg mpv fontconfig ttf-dejavu yt-dlp deno
     elif command -v apt-get >/dev/null 2>&1; then
         as_root apt-get update
-        as_root apt-get install -y ffmpeg libmpv2 fontconfig fonts-dejavu-core
+        as_root apt-get install -y ffmpeg libmpv2 fontconfig fonts-dejavu-core yt-dlp
     else
         die "--install-deps supports Arch and Ubuntu/Debian. Install FFmpeg, libmpv, fontconfig and a monospace font with your package manager, then run without --install-deps."
     fi
@@ -127,6 +127,7 @@ main() {
         printf '%s\n' 'Runtime: FFmpeg (ffmpeg + ffprobe), libmpv, fontconfig and a monospace font.' \
             'On Arch or Ubuntu/Debian, add --install-deps to install these packages.'
     fi
+    printf '%s\n' 'Online links also need a current yt-dlp. For YouTube, install Deno and the yt-dlp EJS components (see README).'
 }
 
 main "$@"

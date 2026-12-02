@@ -155,18 +155,26 @@ pub fn draw_overlays(out: &mut impl Write, cols: u16, lines: &[(u16, String)]) -
 }
 
 pub fn progress_text(cols: u16, percent: u8) -> String {
+    labelled_progress(cols, "Export", percent, true)
+}
+
+pub fn labelled_progress(cols: u16, label: &str, percent: u8, cancel_hint: bool) -> String {
     let width = usize::from(cols.saturating_sub(1));
     let percent = percent.min(100);
     let suffix = format!(" {percent:3}%");
-    let hint = if width >= 45 { "  Ctrl-X cancel" } else { "" };
-    let overhead = "Export []".len() + suffix.len() + hint.len();
+    let hint = if cancel_hint && width >= 45 {
+        "  Ctrl-X cancel"
+    } else {
+        ""
+    };
+    let overhead = label.len() + " []".len() + suffix.len() + hint.len();
     if width <= overhead {
         return format!("{percent}%").chars().take(width).collect();
     }
     let bars = (width - overhead).min(48);
     let filled = bars * usize::from(percent) / 100;
     format!(
-        "Export [{}{}]{suffix}{hint}",
+        "{label} [{}{}]{suffix}{hint}",
         "#".repeat(filled),
         "-".repeat(bars - filled)
     )

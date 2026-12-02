@@ -14,7 +14,7 @@ Install a prebuilt Linux binary with one command:
 curl -fsSL https://github.com/blablygd-hash/ascii-player/releases/latest/download/install.sh | sh -s -- --install-deps
 ```
 
-This supports **x86_64 and ARM64 with glibc 2.35+**. Rust and Cargo aren't needed. `--install-deps` installs FFmpeg, libmpv, fontconfig and a monospace font using the system package manager on Arch Linux or Ubuntu/Debian with libmpv2. It uses `sudo` for these packages. Ubuntu 24.04+ and Debian 12+ have libmpv2.
+This supports **x86_64 and ARM64 with glibc 2.35+**. Rust and Cargo aren't needed. `--install-deps` installs FFmpeg, libmpv, fontconfig, a monospace font and yt-dlp using the system package manager on Arch Linux or Ubuntu/Debian with libmpv2. On Arch it also installs Deno for YouTube support. It uses `sudo` for these packages. Ubuntu 24.04+ and Debian 12+ have libmpv2.
 
 The installer downloads the matching release, verifies its SHA-256 checksum and installs `ascii-player` with an `ascii` symlink in `~/.local/bin`. It needs `curl`, `tar` and `sha256sum`. If that directory isn't in your `PATH`, follow the instruction printed at the end.
 
@@ -25,6 +25,7 @@ ascii video.mp4
 ascii video.mp4 --quality 2
 ascii video.mp4 --no-loop
 ascii animation.gif
+ascii "https://www.youtube.com/watch?v=VIDEO_ID"
 ascii keys
 ```
 
@@ -120,6 +121,24 @@ ascii movie.mkv
 
 GIFs play without audio and use the same pause, seek, quality and loop controls. The player's loop setting controls repetition, including for GIFs marked as infinitely looping. Ctrl+E converts one pass of the GIF to a silent ASCII MP4. Export output is always MP4, regardless of the input format.
 
+## Playing links
+
+Pass a quoted HTTP(S) link in place of a local filename:
+
+```sh
+ascii "https://www.youtube.com/watch?v=VIDEO_ID" --quality 2
+ascii "https://www.tiktok.com/@USER/video/VIDEO_ID"
+ascii "https://example.com/video.mp4"
+```
+
+The player uses **yt-dlp** to fetch one video, including its audio, into a temporary directory. A download screen shows progress, transfer speed and ETA when available. Unknown-size downloads show activity and received bytes. Press `q` or Ctrl+C to cancel. Once the file is downloaded and any audio/video merging is complete, the download screen disappears and normal playback starts. Seeking, looping, help and ASCII MP4 export work as with local files.
+
+The downloaded source is removed on exit, cancellation or failure. For online videos, Ctrl+E saves the MP4 in `ascii-exports` under the directory you launched `ascii` from; `--export-dir` overrides it. Saved exports remain after the temporary source is removed. Downloads aren't cached between runs. Playlist links select the first item; live streams aren't supported.
+
+Install a **current yt-dlp** using its [installation guide](https://github.com/yt-dlp/yt-dlp/wiki/Installation). For YouTube, also set up a supported JavaScript runtime and EJS components as described in the [yt-dlp EJS guide](https://github.com/yt-dlp/yt-dlp/wiki/EJS); Deno is recommended, and the player also enables Node on yt-dlp versions supporting it. Distribution packages can lag behind site changes. On Arch, `sudo pacman -S yt-dlp deno` installs the URL dependencies. Local playback doesn't require yt-dlp or a JavaScript runtime.
+
+Site support and availability depend on yt-dlp, the site's current behavior and whether the video is accessible. The player runs yt-dlp with isolated command options, so its user configuration isn't loaded and it doesn't automatically read browser cookies. If a link fails, the error from yt-dlp is reported.
+
 ## Quality
 
 `--quality` ranges from `0.5` to `4`, with a default of `1`. Up and Down change it in steps of `0.25`.
@@ -147,7 +166,7 @@ Higher quality takes more processing time. If playback slows down, lower the qua
 
 Set up the picture, then press **Ctrl+E**. The player converts the entire source file from the beginning in the background. You can keep watching.
 
-Output goes into `ascii-exports` next to the input file. For example, `video.mp4` becomes `ascii-exports/video.ascii.mp4`. Further exports get numbered filenames.
+For local inputs, output goes into `ascii-exports` next to the input file. For online inputs, it goes into `ascii-exports` in the current directory. For example, `video.mp4` becomes `ascii-exports/video.ascii.mp4`. Further exports get numbered filenames.
 
 To choose another folder:
 
@@ -190,7 +209,7 @@ For audio output problems, try `--audio-output pipewire` or `--audio-output puls
 
 ## How it works
 
-FFprobe reads the file's metadata. FFmpeg decodes small RGB frames, and Rust maps their brightness to ASCII characters while retaining their colors. libmpv plays the audio and provides the playback clock; overdue video frames are skipped to keep up.
+For URLs, yt-dlp first downloads the source and merges audio/video when necessary. FFprobe reads the local file's metadata. FFmpeg decodes small RGB frames, and Rust maps their brightness to ASCII characters while retaining their colors. libmpv plays the audio and provides the playback clock; overdue video frames are skipped to keep up.
 
 ```mermaid
 flowchart LR
@@ -218,9 +237,10 @@ cargo test --locked
 cargo build --release --locked
 python3 tests/terminal_smoke.py
 python3 tests/install_smoke.py
+python3 tests/download_smoke.py
 ```
 
-Tests cover decoding, audio timing, looping, terminal capability replies, keyboard controls, resizing, frame presentation, MP4 export, cancellation, cleanup after errors, and offline installation of actual release archives. Audio tests use `ao=null` and don't play through the speakers. Install `libsixel-bin` (or `libsixel` on Arch) to also check Sixel output with the independent `sixel2png` decoder; CI includes it.
+Tests cover decoding, audio timing, looping, terminal capability replies, keyboard controls, resizing, frame presentation, MP4 export, cancellation, cleanup after errors, and offline installation of actual release archives. URL checks cover progress, downloader/helper cancellation, temporary source cleanup and saved exports. When yt-dlp is installed, an offline transfer through its actual CLI checks the progress and final-path protocol. These tests don't contact YouTube or TikTok. Audio tests use `ao=null` and don't play through the speakers. Install `libsixel-bin` (or `libsixel` on Arch) to also check Sixel output with the independent `sixel2png` decoder; CI includes it.
 
 See the [technical specification](docs/SPEC.md), [contributing guide](CONTRIBUTING.md), and [changelog](CHANGELOG.md).
 
