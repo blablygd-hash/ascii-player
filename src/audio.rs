@@ -204,6 +204,16 @@ impl Player {
     pub fn position(&mut self) -> Result<Option<f64>> {
         self.number("playback-time")
     }
+
+    /// The timestamp reaching the audio device, including its output latency.
+    /// playback-time follows mpv's hidden video output and can run a whole
+    /// source frame ahead. Silent files still use that video clock.
+    pub fn clock(&mut self) -> Result<Option<f64>> {
+        if let Some(time) = self.number("audio-pts")? {
+            return Ok(Some(time.max(0.0)));
+        }
+        self.position()
+    }
     pub fn eof(&mut self) -> Result<bool> {
         self.flag("eof-reached")
     }
@@ -257,5 +267,71 @@ impl Drop for Player {
         unsafe {
             (self.api.destroy)(self.handle.as_ptr());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{process::Command, thread};
+
+    #[test]
+    fn presentation_clock_follows_audio_instead_of_low_fps_video() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("clock.mp4");
+        let status = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=80x48:rate=5",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000",
+                "-t",
+                "2",
+                "-c:v",
+                "mpeg4",
+                "-c:a",
+                "aac",
+            ])
+            .arg(&path)
+            .status()?;
+        assert!(status.success());
+        let mut player = Player::start(&path, Some("null"), 0, true)?;
+        player.set("pause", false)?;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut samples = 0;
+        let mut saw_video_lead = false;
+        while Instant::now() < deadline {
+            if let Some(audio) = player.number("audio-pts")? {
+                let clock = player.clock()?.unwrap();
+                let video = player.position()?.unwrap();
+                assert!((clock - audio.max(0.0)).abs() < 0.03);
+                saw_video_lead |= video - clock > 0.05;
+                samples += 1;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(samples >= 10, "Audio clock never became available");
+        assert!(
+            saw_video_lead,
+            "Fixture did not exercise the video-clock lead"
+        );
+        player.set("pause", true)?;
+        let paused = player.clock()?.unwrap();
+        thread::sleep(Duration::from_millis(60));
+        assert!((player.clock()?.unwrap() - paused).abs() < 0.03);
+        player.seek(1.4)?;
+        player.set("pause", false)?;
+        thread::sleep(Duration::from_millis(100));
+        assert!(
+            player.clock()?.unwrap() > 1.3,
+            "Audio clock did not follow seek"
+        );
+        Ok(())
     }
 }

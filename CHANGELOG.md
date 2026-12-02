@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Synchronize ASCII frames to the audible audio timestamp, compensate for rendering/transfer time, and catch up after slow frames without replaying the decoder backlog.
 - Retry DNS failures through a download-scoped DNS-over-HTTPS relay, including redirects and CDN hosts, without changing system DNS.
 - Add `--dns auto|system|doh`, proxy selection, DNS caching and loopback HTTP/HTTPS recovery checks.
 - Diagnose DNS lookup failures separately from video/extractor errors and condense repeated retry warnings.

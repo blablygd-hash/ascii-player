@@ -107,7 +107,9 @@ Color defaults to `auto`: a successful Kitty query implies truecolor; otherwise 
 
 Quality 2 roughly doubles the grid in each direction, giving four times as many glyphs at half the linear size. The video keeps the same on-screen size. Adjusting quality removes any manual width limit.
 
-The decoder queue holds at most four frames. Playback uses libmpv's time rather than an independent clock; overdue video frames are dropped. Changing the grid or FPS briefly pauses playback while the decoder restarts at the current position.
+The decoder queue holds at most four frames. Playback samples libmpv's `audio-pts` immediately before selecting a frame, accounting for audio output latency rather than following the hidden video's frame-stepped `playback-time`. When the audio clock is unavailable, including silent files, the player falls back to `playback-time`. Frame selection includes a smoothed estimate of the previous render/transfer costs, capped at 250 ms, without lookahead while paused. Terminal display latency beyond the application's writes cannot be measured exactly.
+
+Overdue video frames are dropped. Catch-up allows the decoder up to 5 ms to refill its bounded queue rather than presenting each batch of stale frames after a slow terminal write. Changing the grid or FPS briefly pauses playback while the decoder restarts at the current position and resets the rendering estimate.
 
 Kitty presentation uses two image IDs. Each new image is uploaded to the hidden slot. A frame swap places it and frees the previous image. Uploads happen outside synchronized updates so a slow transfer leaves the previous frame visible. Layout changes clear text cells rather than issuing an erase-display command that would also delete the uploaded image.
 
@@ -140,6 +142,7 @@ Pipe writes are nonblocking and check cancellation under encoder backpressure. E
 | `src/download.rs` | URL resolution, yt-dlp progress, temporary sources and downloader process groups |
 | `src/network.rs` | Download-scoped HTTP relay, DNS-over-HTTPS recovery, caching and connection cleanup |
 | `src/audio.rs` | libmpv client API wrapper |
+| `src/timing.rs` | Bounded rendering-latency estimate for frame presentation |
 | `src/render.rs` | Grid sizing, tone adjustment, character mapping, text rendering, and help |
 | `src/graphics.rs` | Glyph rasterization and double-buffered graphics presentation |
 | `src/sixel.rs` | Palette quantization, Sixel encoding, and full-viewport presentation |
@@ -154,7 +157,7 @@ Pipe writes are nonblocking and check cancellation under encoder backpressure. E
 
 Rust tests and `tests/terminal_smoke.py` cover:
 
-- Decoding and audio-clock pause/seek behavior.
+- Decoding, catch-up beyond the bounded queue, audio-clock pause/seek behavior, a low-FPS regression where video time leads audible audio, and frame alignment with fast/80 ms simulated terminal writes.
 - Repeated playback with and without audio, pause across loops, and loop toggling.
 - Graphics capability negotiation, color fallback, multiplexers, and unsupported synchronization.
 - Sixel decoding through an independent decoder, resizing, letterboxing, and mode restoration.

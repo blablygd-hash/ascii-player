@@ -4,9 +4,9 @@ use std::{
     io::{self, BufRead, BufReader, Read},
     path::Path,
     process::{Child, Command, Stdio},
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::mpsc::{self, Receiver, RecvTimeoutError},
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub struct MediaInfo {
@@ -223,17 +223,54 @@ impl Decoder {
     }
 
     pub fn try_frame(&mut self) -> Result<Option<Frame>> {
+        self.frame_timeout(Duration::ZERO)
+    }
+
+    fn frame_timeout(&mut self, timeout: Duration) -> Result<Option<Frame>> {
         if self.ended {
             return Ok(None);
         }
-        match self.frames.as_ref().unwrap().try_recv() {
+        match self.frames.as_ref().unwrap().recv_timeout(timeout) {
             Ok(frame) => Ok(Some(frame)),
-            Err(TryRecvError::Empty) => Ok(None),
-            Err(TryRecvError::Disconnected) => {
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => {
                 self.finish()?;
                 Ok(None)
             }
         }
+    }
+
+    /// Catch up after a slow terminal write without displaying the bounded
+    /// queue's oldest frames one render at a time. Give the producer a short
+    /// chance to refill a drained queue, but keep controls responsive.
+    pub fn advance(
+        &mut self,
+        frame: &mut Frame,
+        next: &mut Option<Frame>,
+        target: f64,
+        fps: u16,
+    ) -> Result<bool> {
+        let deadline = Instant::now() + Duration::from_millis(5);
+        let half_frame = 0.5 / f64::from(fps);
+        let mut changed = false;
+        for _ in 0..120 {
+            if next.is_none() {
+                let wait = if frame.time < target - half_frame {
+                    deadline.saturating_duration_since(Instant::now())
+                } else {
+                    Duration::ZERO
+                };
+                *next = self.frame_timeout(wait)?;
+            }
+            match next.as_ref() {
+                Some(candidate) if candidate.time <= target + half_frame => {
+                    *frame = next.take().unwrap();
+                    changed = true;
+                }
+                _ => break,
+            }
+        }
+        Ok(changed)
     }
 
     pub fn ended(&self) -> bool {
@@ -350,6 +387,13 @@ mod tests {
         let frame = decoder.first()?;
         assert_eq!(frame.pixels.len(), 40 * 12 * 3);
         assert!(frame.pixels.iter().any(|p| *p > 0));
+        // A slow renderer can fall farther behind than the four-frame queue.
+        // Catch up in one selection, retaining the first future frame.
+        let mut frame = frame;
+        let mut next = None;
+        decoder.advance(&mut frame, &mut next, 0.75, 12)?;
+        assert!((frame.time - 0.75).abs() <= 0.5 / 12.0);
+        assert!(next.as_ref().is_none_or(|frame| frame.time > 0.75));
         // ao=null validates timing and the audio backend without playing test tones to the user.
         let mut player = Player::start(&video, Some("null"), 40, false)?;
         player.set("pause", false)?;

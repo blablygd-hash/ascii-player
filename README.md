@@ -224,7 +224,7 @@ For audio output problems, try `--audio-output pipewire` or `--audio-output puls
 
 ## How it works
 
-For URLs, yt-dlp first downloads the source and merges audio/video when necessary. FFprobe reads the local file's metadata. FFmpeg decodes small RGB frames, and Rust maps their brightness to ASCII characters while retaining their colors. libmpv plays the audio and provides the playback clock; overdue video frames are skipped to keep up.
+For URLs, yt-dlp first downloads the source and merges audio/video when necessary. FFprobe reads the local file's metadata. FFmpeg decodes small RGB frames, and Rust maps their brightness to ASCII characters while retaining their colors. libmpv plays the audio. Frames follow its audible audio timestamp, which accounts for audio output latency, with the video clock as a fallback for silent files. The player compensates for measured rendering/transfer time and skips overdue frames to keep up. Terminal buffering and a slow connection can still limit synchronization accuracy.
 
 ```mermaid
 flowchart LR

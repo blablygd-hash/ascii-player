@@ -8,6 +8,7 @@ mod network;
 mod render;
 mod sixel;
 mod terminal;
+mod timing;
 
 use audio::Player;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -269,6 +270,7 @@ fn run(args: Args) -> Result<()> {
     let mut clear_before_draw = false;
     let mut last_draw = Instant::now() - Duration::from_secs(1);
     let mut last_clock = Instant::now() - Duration::from_secs(1);
+    let mut presentation = timing::Presentation::default();
     let mut position: f64 = 0.0;
     let mut rendered = 0_u64;
     let started = Instant::now();
@@ -462,7 +464,7 @@ fn run(args: Args) -> Result<()> {
             restart = true;
         }
         if last_clock.elapsed() >= Duration::from_millis(20) {
-            position = player.position()?.unwrap_or(position);
+            position = player.clock()?.unwrap_or(position);
             last_clock = Instant::now();
             if player.eof()? && seek.is_none() {
                 if looping {
@@ -495,24 +497,24 @@ fn run(args: Args) -> Result<()> {
             next = None;
             clear_before_draw = true;
             player.set("pause", paused)?;
+            presentation = timing::Presentation::default();
             last_clock = Instant::now() - Duration::from_secs(1);
             dirty = true;
         }
-        // Use mpv's playback position rather than an independent wall clock.
-        // Discard overdue video frames while audio continues at normal speed.
-        for _ in 0..120 {
-            if next.is_none() {
-                next = decoder.try_frame()?;
-            }
-            match next.as_ref() {
-                Some(f) if f.time <= position + 0.5 / f64::from(settings.fps) => {
-                    frame = next.take().unwrap();
-                    dirty = true;
-                }
-                _ => break,
-            }
+        let draw_due =
+            last_draw.elapsed() >= Duration::from_secs_f64(1.0 / f64::from(settings.fps));
+        if draw_due {
+            // Read the audible clock immediately before choosing a frame;
+            // cached video time and expensive raster/uploads both cause drift.
+            position = player.clock()?.unwrap_or(position);
+            dirty |= decoder.advance(
+                &mut frame,
+                &mut next,
+                presentation.target(position, paused),
+                settings.fps,
+            )?;
         }
-        if dirty && last_draw.elapsed() >= Duration::from_secs_f64(1.0 / f64::from(settings.fps)) {
+        if dirty && draw_due {
             let draw_started = Instant::now();
             let status = format!(
                 "{} | Loop: {} | Quality: {:.2} | FPS: {} | Volume: {}%{}",
@@ -586,6 +588,7 @@ fn run(args: Args) -> Result<()> {
                 help_changed = false;
             }
             out.flush()?;
+            presentation.record(draw_started.elapsed());
             rendered += 1;
             dirty = false;
             clear_before_draw = false;
