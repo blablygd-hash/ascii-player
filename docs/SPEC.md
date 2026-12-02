@@ -1,6 +1,6 @@
 # Technical specification
 
-This document describes the current implementation of ASCII Player 0.2.0.
+This document describes the current implementation of ASCII Player 0.3.0.
 
 ## Scope
 
@@ -57,7 +57,7 @@ Sources live in a private temporary directory until playback and background expo
 
 ## Distribution and installation
 
-Release tags must match `Cargo.toml` (for example `v0.2.0`). GitHub Actions runs the check workflow, then builds native x86_64 and ARM64 GNU/Linux binaries on Ubuntu 22.04 runners for a glibc 2.35 baseline. Each archive contains the executable, README, changelog and MIT license. Architecture and binary version are checked before packaging.
+Release tags must match `Cargo.toml` (for example `v0.3.0`). GitHub Actions runs the check workflow, then builds native x86_64 and ARM64 GNU/Linux binaries on Ubuntu 22.04 runners for a glibc 2.35 baseline. Each archive contains the executable, README, changelog and MIT license. Architecture and binary version are checked before packaging.
 
 After both builds succeed, a publish job creates a version-pinned `install.sh` and combined `SHA256SUMS`, uploads all assets to a draft release, and publishes it. An already published release isn't overwritten. A failed upload can be retried while the release is still a draft.
 

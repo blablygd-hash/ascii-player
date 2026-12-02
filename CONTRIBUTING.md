@@ -44,8 +44,8 @@ The network suite runs local HTTP/HTTPS servers with a temporary test CA, real y
 Update the package version in `Cargo.toml` and `Cargo.lock`, and add the matching version section to `CHANGELOG.md`. After checks pass, tag that commit and push the branch and tag:
 
 ```sh
-git tag -a v0.2.0 -m 'ASCII Player v0.2.0'
-git push origin main v0.2.0
+git tag -a v0.3.0 -m 'ASCII Player v0.3.0'
+git push origin main v0.3.0
 ```
 
 The Release workflow runs checks, builds native x86_64 and ARM64 Linux archives on Ubuntu 22.04, checks installation on each runner, then publishes the archives, pinned installer and checksums together. All assets are uploaded to a draft before publication. If a draft upload fails, rerun the workflow for that tag; published releases are not replaced. Manual workflow runs must select a version tag.

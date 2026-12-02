@@ -19,3 +19,4 @@ print(f"curl -fsSL https://github.com/blablygd-hash/ascii-player/releases/downlo
 print("```\n")
 print("`--install-deps` supports Arch and Ubuntu/Debian with libmpv2. Omit it if dependencies are already installed.")
 print("\nRust is not required. Runtime dependencies: FFmpeg, libmpv, fontconfig and a monospace font.")
+print("\nOnline links need a current yt-dlp and curl. The dependency installer includes both; on Arch it also installs Deno. For YouTube, a supported JavaScript runtime and yt-dlp EJS components are needed; see the README for setup on other distributions.")

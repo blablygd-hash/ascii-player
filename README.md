@@ -14,7 +14,7 @@ Install a prebuilt Linux binary with one command:
 curl -fsSL https://github.com/blablygd-hash/ascii-player/releases/latest/download/install.sh | sh -s -- --install-deps
 ```
 
-This supports **x86_64 and ARM64 with glibc 2.35+**. Rust and Cargo aren't needed. `--install-deps` installs FFmpeg, libmpv, fontconfig, a monospace font and yt-dlp using the system package manager on Arch Linux or Ubuntu/Debian with libmpv2. On Arch it also installs Deno for YouTube support. It uses `sudo` for these packages. Ubuntu 24.04+ and Debian 12+ have libmpv2.
+This supports **x86_64 and ARM64 with glibc 2.35+**. Rust and Cargo aren't needed. `--install-deps` installs FFmpeg, libmpv, fontconfig, a monospace font, yt-dlp and curl using the system package manager on Arch Linux or Ubuntu/Debian with libmpv2. On Arch it also installs Deno for YouTube support. It uses `sudo` for these packages. Ubuntu 24.04+ and Debian 12+ have libmpv2.
 
 The installer downloads the matching release, verifies its SHA-256 checksum and installs `ascii-player` with an `ascii` symlink in `~/.local/bin`. It needs `curl`, `tar` and `sha256sum`. If that directory isn't in your `PATH`, follow the instruction printed at the end.
 
@@ -38,7 +38,7 @@ curl -fsSL https://github.com/blablygd-hash/ascii-player/releases/latest/downloa
 Run the same command again to update. You can also select a version or installation directory:
 
 ```sh
-curl -fsSL https://github.com/blablygd-hash/ascii-player/releases/download/v0.2.0/install.sh | sh -s -- --bin-dir "$HOME/.local/bin"
+curl -fsSL https://github.com/blablygd-hash/ascii-player/releases/download/v0.3.0/install.sh | sh -s -- --bin-dir "$HOME/.local/bin"
 ```
 
 Archives and `SHA256SUMS` are available on the [Releases page](https://github.com/blablygd-hash/ascii-player/releases). Alpine/musl, macOS and Windows don't have prebuilt releases. To remove a default installation, delete `~/.local/bin/ascii` and `~/.local/bin/ascii-player`.
