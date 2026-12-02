@@ -99,6 +99,28 @@ pub fn export_status(out: &mut impl Write, (cols, rows): (u16, u16), text: &str)
     line(out, rows.saturating_sub(1), text, cols)
 }
 
+pub fn progress_text(cols: u16, percent: u8) -> String {
+    let width = usize::from(cols.saturating_sub(1));
+    let percent = percent.min(100);
+    let suffix = format!(" {percent:3}%");
+    let hint = if width >= 45 { "  Ctrl-X cancel" } else { "" };
+    let overhead = "Export []".len() + suffix.len() + hint.len();
+    if width <= overhead {
+        return format!("{percent}%").chars().take(width).collect();
+    }
+    let bars = (width - overhead).min(48);
+    let filled = bars * usize::from(percent) / 100;
+    format!(
+        "Export [{}{}]{suffix}{hint}",
+        "#".repeat(filled),
+        "-".repeat(bars - filled)
+    )
+}
+
+pub fn export_progress(out: &mut impl Write, size: (u16, u16), percent: u8) -> io::Result<()> {
+    export_status(out, size, &progress_text(size.0, percent))
+}
+
 pub fn draw(
     out: &mut impl Write,
     pixels: &[u8],
@@ -170,6 +192,20 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn progress_fits_tiny_windows_and_reaches_both_endpoints() {
+        for cols in 0..=200 {
+            for percent in [0, 42, 99, 100, 255] {
+                let text = progress_text(cols, percent);
+                assert!(text.len() <= usize::from(cols.saturating_sub(1)));
+                assert!(text.is_ascii());
+            }
+        }
+        assert!(progress_text(80, 0).contains(&format!("[{}]", "-".repeat(48))));
+        assert!(progress_text(80, 100).contains(&format!("[{}]", "#".repeat(48))));
+        assert!(progress_text(20, 42).contains("42%"));
+        assert_eq!(progress_text(1, 42), "");
+    }
     #[test]
     fn aspect_ratio_fits_wide_portrait_and_tiny_terminals() {
         for aspect in [16.0 / 9.0, 9.0 / 16.0, 4.0, 0.2] {

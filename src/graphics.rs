@@ -196,22 +196,87 @@ impl Graphics {
             .collect();
     }
 
-    pub fn draw(
+    pub fn present(
         &mut self,
         out: &mut impl Write,
-        pixels: &[u8],
-        dims: (u16, u16),
+        frame: &RasterFrame,
         size: (u16, u16),
-        screen_pixels: Option<(u32, u32)>,
-        settings: &Settings,
     ) -> Result<()> {
-        let frame = self.rasterize(pixels, dims, size, screen_pixels, settings);
         let mut compressed = ZlibEncoder::new(Vec::new(), Compression::fast());
         compressed.write_all(&frame.pixels)?;
         let encoded = base64(&compressed.finish()?);
         self.presenter
             .present(out, &encoded, frame.size, frame.display, size)?;
         Ok(())
+    }
+
+    /// Compose UI only for display. Export continues to use the clean raster.
+    pub fn with_progress(
+        &self,
+        frame: RasterFrame,
+        size: (u16, u16),
+        screen_pixels: Option<(u32, u32)>,
+        percent: u8,
+        cell_aligned: bool,
+    ) -> RasterFrame {
+        let (cols, rows) = (u32::from(size.0).max(1), u32::from(size.1).max(1));
+        let (sw, sh) = screen_pixels.unwrap_or((cols * 8, rows * 16));
+        let scale = (2400.0 / f64::from(sw.max(1)))
+            .min(1600.0 / f64::from(sh.max(1)))
+            .min(1.0);
+        let w = (f64::from(sw) * scale).round().max(1.0) as u32;
+        let h = (f64::from(sh) * scale).round().max(1.0) as u32;
+        let vw = (w * u32::from(frame.display.0) / cols).clamp(1, w);
+        let vh = (h * u32::from(frame.display.1) / rows).clamp(1, h);
+        // Kitty placements begin at whole cells; Sixel centers in pixels.
+        let (left, top) = if cell_aligned {
+            (
+                (cols - u32::from(frame.display.0)) / 2 * w / cols,
+                (rows - u32::from(frame.display.1)) / 2 * h / rows,
+            )
+        } else {
+            ((w - vw) / 2, (h - vh) / 2)
+        };
+        let mut pixels = vec![0; (w * h * 3) as usize];
+        for y in 0..vh {
+            let sy = y * frame.size.1 / vh;
+            for x in 0..vw {
+                let sx = x * frame.size.0 / vw;
+                let source = ((sy * frame.size.0 + sx) * 3) as usize;
+                let dest = (((y + top) * w + x + left) * 3) as usize;
+                pixels[dest..dest + 3].copy_from_slice(&frame.pixels[source..source + 3]);
+            }
+        }
+        let bar_top = h.saturating_sub(h.div_ceil(rows));
+        pixels[(bar_top * w * 3) as usize..].fill(0);
+        let height = (h - bar_top) as f32;
+        let pitch = w as f32 / cols as f32;
+        let normal = self.font.as_scaled(height);
+        let advance = normal.h_advance(normal.glyph_id('@')).max(0.01);
+        let scaled = self.font.as_scaled(PxScale {
+            x: height * pitch / advance,
+            y: height,
+        });
+        for (index, ch) in render::progress_text(size.0, percent).chars().enumerate() {
+            let mut glyph = scaled.scaled_glyph(ch);
+            glyph.position = point(index as f32 * pitch, bar_top as f32 + scaled.ascent());
+            if let Some(outline) = self.font.outline_glyph(glyph) {
+                let bounds = outline.px_bounds();
+                outline.draw(|x, y, coverage| {
+                    let x = x as i32 + bounds.min.x as i32;
+                    let y = y as i32 + bounds.min.y as i32;
+                    if x >= 0 && x < w as i32 && y >= bar_top as i32 && y < h as i32 {
+                        let dest = ((y as u32 * w + x as u32) * 3) as usize;
+                        pixels[dest..dest + 3].fill((coverage * 255.0).round() as u8);
+                    }
+                });
+            }
+        }
+        RasterFrame {
+            pixels,
+            size: (w, h),
+            display: size,
+        }
     }
 
     /// The same glyph raster is used for terminal graphics and MP4 export.
@@ -318,6 +383,30 @@ fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn progress_preserves_kitty_and_sixel_letterbox_origins() {
+        let graphics = Graphics::new(None).unwrap();
+        for (cell_aligned, origin) in [(true, (0, 10)), (false, (5, 15))] {
+            let frame = RasterFrame {
+                pixels: vec![64; 80 * 20 * 3],
+                size: (80, 20),
+                display: (8, 2),
+            };
+            let composed = graphics.with_progress(frame, (9, 5), Some((90, 50)), 42, cell_aligned);
+            for y in 0..40 {
+                for x in 0..90 {
+                    let inside =
+                        x >= origin.0 && x < origin.0 + 80 && y >= origin.1 && y < origin.1 + 20;
+                    let offset = (y * 90 + x) * 3;
+                    assert_eq!(
+                        &composed.pixels[offset..offset + 3],
+                        &[if inside { 64 } else { 0 }; 3]
+                    );
+                }
+            }
+            assert!(composed.pixels[40 * 90 * 3..].iter().any(|v| *v > 0));
+        }
+    }
     #[test]
     fn payload_encoding_handles_tail_padding() {
         for (input, expected) in [

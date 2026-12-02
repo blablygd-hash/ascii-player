@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Show a temporary MP4 export progress bar in text, Kitty and Sixel playback, including while paused.
+- Restore the underlying picture after completion, cancellation or errors; keep the progress bar out of exported files.
+
 ## 0.2.0
 
 - Prebuilt Linux x86_64 and ARM64 archives with a one-command installer.

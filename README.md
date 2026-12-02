@@ -142,7 +142,9 @@ ascii video.mp4 --quality 2 --export-dir ~/Videos/ASCII
 
 The export uses the picture settings, character grid, FPS, and output size captured when you press Ctrl+E. Later changes to playback won't affect it. Only one export runs at a time.
 
-Progress appears in the window title and the `?` help screen. **Ctrl+X** cancels the export and removes its temporary file. Looping still exports one copy of the whole source. With looping disabled, if playback reaches the end first, the player waits for the export to finish. Quitting the player cancels an unfinished export.
+During conversion, a progress bar with the percentage appears at the bottom of the window, including while playback is paused. It disappears when the export finishes, is cancelled, or fails, and the picture underneath is restored. The bar is also shown in the `?` help screen; progress and the resulting path appear in the window title. The progress bar is never included in the exported MP4.
+
+**Ctrl+X** cancels the export and removes its temporary file. Looping still exports one copy of the whole source. With looping disabled, if playback reaches the end first, the player waits for the export to finish. Quitting the player cancels an unfinished export.
 
 The file contains H.264 video and the first source audio track encoded as AAC. Playback volume and mute don't affect the exported audio. Silent inputs produce silent MP4s. FFmpeg must include the `libx264` and `aac` encoders.
 

@@ -277,14 +277,16 @@ fn run(args: Args) -> Result<()> {
             export_reports.push(export_message.clone());
             terminal::set_title(&mut out, &export_message)?;
             out.flush()?;
-            dirty |= help;
+            // Restore the bottom row even if playback is paused or letterboxed.
+            clear_before_draw = true;
+            dirty = true;
         }
         if last_export_progress.elapsed() >= Duration::from_millis(500) {
             if let Some(job) = export.as_ref() {
                 export_message = format!("Export {}% | Ctrl-X cancel", job.percent());
                 terminal::set_title(&mut out, &export_message)?;
                 out.flush()?;
-                dirty |= help;
+                dirty = true;
             }
             last_export_progress = Instant::now();
         }
@@ -509,11 +511,20 @@ fn run(args: Args) -> Result<()> {
                     graphics.invalidate_layout();
                 }
                 let pixels = capabilities.screen_pixels(size, terminal::pixel_size());
+                let mut raster = graphics.rasterize(&frame.pixels, dims, size, pixels, &settings);
+                if let Some(job) = export.as_ref() {
+                    raster = graphics.with_progress(
+                        raster,
+                        size,
+                        pixels,
+                        job.percent(),
+                        backend == RendererMode::Kitty,
+                    );
+                }
                 if backend == RendererMode::Sixel {
-                    let raster = graphics.rasterize(&frame.pixels, dims, size, pixels, &settings);
                     sixel::draw(&mut out, &raster, size, pixels, synchronized)?;
                 } else {
-                    graphics.draw(&mut out, &frame.pixels, dims, size, pixels, &settings)?;
+                    graphics.present(&mut out, &raster, size)?;
                 }
             } else {
                 let mut update = Vec::new();
@@ -530,7 +541,9 @@ fn run(args: Args) -> Result<()> {
                 if quality_notice.is_some() {
                     render::quality_notice(&mut update, size)?;
                 }
-                if help {
+                if let Some(job) = export.as_ref() {
+                    render::export_progress(&mut update, size, job.percent())?;
+                } else if help {
                     render::export_status(
                         &mut update,
                         size,

@@ -101,7 +101,9 @@ A separate decoder feeds the same glyph rasterizer used for graphics playback. F
 
 Output goes into `ascii-exports` beside the input, or a directory set by `--export-dir`. Encoding writes to a temporary file. Only a completed MP4 is published to its final name, and existing files are preserved by choosing a numbered name.
 
-Progress and the resulting path appear in the window title and help screen. Ctrl+X cancels the conversion and removes the temporary file. Encoding errors are reported without stopping playback. Each export contains one pass, regardless of playback looping. With looping disabled, an active conversion is allowed to finish at playback EOF; explicitly quitting the player cancels it. Sixel's display palette does not quantize the RGB export.
+An export-only progress bar overlays the bottom terminal row and updates while playback is paused. It adapts to the window width and disappears on completion, cancellation or failure. Text mode redraws the picture and clears exposed borders; Kitty and Sixel compose the bar into a bounded display canvas, preserving the video placement. Export uses the clean rasterizer, so the bar never appears in the MP4. Progress changes trigger redraws independently of playback frames. The bar also appears in help; progress and the resulting path appear in the window title.
+
+Ctrl+X cancels the conversion and removes the temporary file. Encoding errors are reported without stopping playback. Each export contains one pass, regardless of playback looping. With looping disabled, an active conversion is allowed to finish at playback EOF; explicitly quitting the player cancels it. Sixel's display palette does not quantize the RGB export.
 
 Pipe writes are nonblocking and check cancellation under encoder backpressure. Export frame sizes are padded to even dimensions for yuv420p, and the output duration is limited to the source duration.
 

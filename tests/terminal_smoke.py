@@ -410,9 +410,16 @@ with tempfile.TemporaryDirectory(prefix="ascii-player-test-") as temporary:
     session.wait_frame(25, 41)
     session.send(b"\x05\x05")
     session.wait_for("Export already running")
+    session.wait_for("Export [")
     session.send(b"c")
     session.wait_frame(25, 41)
     session.wait_for("Export saved:", timeout=15)
+    saved_at = session.output.index(b"Export saved:")
+    deadline = time.monotonic() + 5
+    while b"\x1b[2J" not in session.output[saved_at:]:
+        session.read()
+        assert time.monotonic() < deadline, "Paused text view did not erase the finished progress bar"
+    assert b"Export [" not in session.output[session.output.index(b"\x1b[2J", saved_at):]
     exports = list(exported_dir.glob("*.mp4"))
     assert len(exports) == 1, "Repeated Ctrl-E started duplicate exports"
     metadata = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(exports[0])], capture_output=True, check=True).stdout)
@@ -427,6 +434,51 @@ with tempfile.TemporaryDirectory(prefix="ascii-player-test-") as temporary:
     session.finish()
     assert b"\x1b[23;0t" in session.output, "Terminal title was not restored"
     print("PASS: Ctrl-E converts the full clip with audio and frozen settings while playback stays usable")
+
+    def graphics_snapshot(session, renderer):
+        if renderer == "kitty":
+            header, rgb = session.wait_graphic()
+            return (int(header[b"s"]), int(header[b"v"])), rgb
+        size, encoded = session.wait_sixel()
+        png = subprocess.run(["sixel2png"], input=encoded, capture_output=True, check=True).stdout
+        rgb = subprocess.run(["ffmpeg", "-v", "error", "-i", "pipe:0", "-frames:v", "1",
+                              "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
+                             input=png, capture_output=True, check=True).stdout
+        return size, rgb
+
+    for renderer in ("kitty", "sixel"):
+        if renderer == "sixel" and not shutil.which("sixel2png"):
+            print("SKIP: Sixel progress pixels (install libsixel-bin)")
+            continue
+        bar_dir = directory / f"progress-{renderer}"
+        session = Session(video, extra=("--renderer", renderer, "--quality", "4", "--fps", "60",
+                                       "--color", "mono", "--export-dir", str(bar_dir)),
+                          size=(96, 27), pixels=(768, 432))
+        graphics_snapshot(session, renderer)
+        session.send(b" ")
+        graphics_snapshot(session, renderer)
+        # Help round-trip ensures the paused picture has settled before comparison.
+        session.send(b"?")
+        session.wait_for("PLAYBACK HOTKEYS")
+        session.send(b"?")
+        before_size, before = graphics_snapshot(session, renderer)
+        session.send(b"\x05")
+        session.wait_for("Export started")
+        during_size, during = graphics_snapshot(session, renderer)
+        assert before_size == during_size == (768, 432)
+        bottom_row = 768 * (432 - 16) * 3
+        assert during[:bottom_row] == before[:bottom_row], "Progress moved or changed the video above it"
+        assert during[bottom_row:] != before[bottom_row:], "Progress was hidden behind the graphics image"
+        session.send(b"\x18")
+        session.wait_for("Export cancelled", timeout=10)
+        marker = session.output.index(b"Export cancelled") + len(b"Export cancelled")
+        session.output = session.output[marker:]
+        after_size, after = graphics_snapshot(session, renderer)
+        assert after_size == before_size and after == before, "Progress did not disappear from the paused image"
+        assert not list(bar_dir.iterdir()), "Cancelled progress test leaked a partial export"
+        session.send(b"q")
+        session.finish()
+    print("PASS: temporary progress overlays full-screen Kitty/Sixel; cancellation restores the exact paused image")
 
     cancelled_dir = directory / "cancelled"
     session = Session(video, extra=("--export-dir", str(cancelled_dir), "--quality", "4", "--fps", "60", "--renderer", "kitty"))
@@ -450,6 +502,11 @@ with tempfile.TemporaryDirectory(prefix="ascii-player-test-") as temporary:
     session.wait_frame()
     session.send(b"\x05")
     session.wait_for("Export error:")
+    error_at = session.output.index(b"Export error:")
+    deadline = time.monotonic() + 5
+    while b"\x1b[2J" not in session.output[error_at:]:
+        session.read()
+        assert time.monotonic() < deadline, "Export error left the progress bar on screen"
     assert session.process.poll() is None, "Export failure terminated playback"
     assert not list(failed_dir.iterdir()), "Failed export leaked a temporary file"
     session.send(b"q")
