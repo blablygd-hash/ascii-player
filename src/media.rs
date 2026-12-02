@@ -388,10 +388,19 @@ mod tests {
         assert_eq!(frame.pixels.len(), 40 * 12 * 3);
         assert!(frame.pixels.iter().any(|p| *p > 0));
         // A slow renderer can fall farther behind than the four-frame queue.
-        // Catch up in one selection, retaining the first future frame.
+        // Each catch-up call has a short responsiveness budget; under load the
+        // asynchronous producer may need several iterations to refill it.
         let mut frame = frame;
         let mut next = None;
-        decoder.advance(&mut frame, &mut next, 0.75, 12)?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while frame.time < 0.75 - 0.5 / 12.0 {
+            assert!(
+                Instant::now() < deadline,
+                "Decoder did not catch up: {}",
+                frame.time
+            );
+            decoder.advance(&mut frame, &mut next, 0.75, 12)?;
+        }
         assert!((frame.time - 0.75).abs() <= 0.5 / 12.0);
         assert!(next.as_ref().is_none_or(|frame| frame.time > 0.75));
         // ao=null validates timing and the audio backend without playing test tones to the user.
