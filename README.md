@@ -24,6 +24,7 @@ Then run:
 ascii video.mp4
 ascii video.mp4 --quality 2
 ascii video.mp4 --no-loop
+ascii animation.gif
 ascii keys
 ```
 
@@ -77,7 +78,9 @@ Make sure `~/.local/bin` is in your `PATH`.
 
 ## Controls
 
-The video fills the available terminal space and keeps its aspect ratio. Resize the window and the player will adjust. Playback loops by default, including the audio. Use `--no-loop` to play once, or press `l` to toggle looping. Press `?` for help during playback.
+The video fills the available terminal space and keeps its aspect ratio. Resize the window and the player will adjust. Playback loops by default, including the audio. Use `--no-loop` to play once, or press `l` to toggle looping.
+
+Press `?` or `h` to show hotkeys in bands at the top and bottom of the window. Video keeps playing in the middle, with audio and keyboard controls active. Press either key again to hide the bands. Opening or closing help preserves the current pause state. Small windows show a compact subset of the help; `ascii keys` prints the full list.
 
 | Key | Action |
 | --- | --- |
@@ -99,10 +102,23 @@ The video fills the available terminal space and keeps its aspect ratio. Resize 
 | `g` | Cycle character sets |
 | `i` | Invert glyph density |
 | `r` | Reset brightness, contrast, inversion, and character set |
-| `?` / `h` | Show / hide help |
+| `?` / `h` | Show / hide hotkeys above and below the playing video |
 | `q` / Ctrl+C | Quit |
 
 Letter shortcuts use the English keyboard layout; uppercase letters require Shift.
+
+## Input formats
+
+MP4, MKV, WebM, MOV, AVI and animated GIF are covered by playback checks. Other local formats work when the installed FFmpeg and libmpv can decode them and determine their duration. Files are detected by their contents; there is no extension whitelist.
+
+```sh
+ascii animation.gif
+ascii animation.gif --no-loop
+ascii recording.webm --quality 2
+ascii movie.mkv
+```
+
+GIFs play without audio and use the same pause, seek, quality and loop controls. The player's loop setting controls repetition, including for GIFs marked as infinitely looping. Ctrl+E converts one pass of the GIF to a silent ASCII MP4. Export output is always MP4, regardless of the input format.
 
 ## Quality
 
@@ -142,7 +158,7 @@ ascii video.mp4 --quality 2 --export-dir ~/Videos/ASCII
 
 The export uses the picture settings, character grid, FPS, and output size captured when you press Ctrl+E. Later changes to playback won't affect it. Only one export runs at a time.
 
-During conversion, a progress bar with the percentage appears at the bottom of the window, including while playback is paused. It disappears when the export finishes, is cancelled, or fails, and the picture underneath is restored. The bar is also shown in the `?` help screen; progress and the resulting path appear in the window title. The progress bar is never included in the exported MP4.
+During conversion, a progress bar with the percentage appears at the bottom of the window, including while playback is paused. It disappears when the export finishes, is cancelled, or fails, and the picture underneath is restored. The bar also appears while help is open; progress and the resulting path appear in the window title. Hotkey bands and the progress bar are never included in the exported MP4.
 
 **Ctrl+X** cancels the export and removes its temporary file. Looping still exports one copy of the whole source. With looping disabled, if playback reaches the end first, the player waits for the export to finish. Quitting the player cancels an unfinished export.
 

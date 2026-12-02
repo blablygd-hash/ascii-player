@@ -480,6 +480,50 @@ with tempfile.TemporaryDirectory(prefix="ascii-player-test-") as temporary:
         session.finish()
     print("PASS: temporary progress overlays full-screen Kitty/Sixel; cancellation restores the exact paused image")
 
+    for renderer in ("text", "kitty", "sixel"):
+        if renderer == "sixel" and not shutil.which("sixel2png"):
+            continue
+        session = Session(video, extra=("--renderer", renderer, "--quality", "1" if renderer == "text" else "2",
+                                       "--color", "mono", "--fps", "12"),
+                          size=(96, 27), pixels=(768, 432))
+        if renderer == "text":
+            session.wait_frame(27)
+        else:
+            graphics_snapshot(session, renderer)
+        session.send(b"h")
+        session.wait_for("PLAYBACK HOTKEYS")
+        if renderer == "text":
+            deadline = time.monotonic() + 0.6
+            while time.monotonic() < deadline:
+                session.read()
+            assert b"Space: pause/play" in session.output and b"b/B: brightness" in session.output
+            middle = re.findall(rb"\x1b\[8;1H(.*?)(?=\x1b\[21;1H)", session.output, re.DOTALL)
+            assert len(middle) >= 2 and len(set(middle)) > 1, "Video froze behind text help"
+        else:
+            session.output = b""
+            (width, height), first = graphics_snapshot(session, renderer)
+            deadline = time.monotonic() + 0.4
+            while time.monotonic() < deadline:
+                session.read()
+            session.output = b""
+            second_size, second = graphics_snapshot(session, renderer)
+            assert second_size == (width, height) == (768, 432)
+            top = width * 16 * 4 * 3
+            bottom = width * (height - 16 * 4) * 3
+            assert first[:top] == second[:top], "Top hotkeys moved with the picture"
+            assert first[bottom:] == second[bottom:], "Bottom hotkeys moved with the picture"
+            assert first[top:bottom] != second[top:bottom], "Video froze behind graphics help"
+        session.send(b"?")
+        session.wait_for("\x1b]2;ASCII Player\x1b\\")
+        session.output = b""
+        deadline = time.monotonic() + 0.2
+        while time.monotonic() < deadline:
+            session.read()
+        assert b"PLAYBACK HOTKEYS" not in session.output, "Closed help stayed visible"
+        session.send(b"q")
+        session.finish()
+    print("PASS: h / ? overlay hotkeys at both edges while text, Kitty and Sixel video keeps moving")
+
     cancelled_dir = directory / "cancelled"
     session = Session(video, extra=("--export-dir", str(cancelled_dir), "--quality", "4", "--fps", "60", "--renderer", "kitty"))
     session.wait_graphic()
@@ -537,6 +581,41 @@ with tempfile.TemporaryDirectory(prefix="ascii-player-test-") as temporary:
             session.process.send_signal(signal.SIGTERM)
         session.finish()
         print(f"PASS: {quit_action} cleanup")
+
+    for suffix in ("gif", "webm", "mkv", "mov", "avi"):
+        path = directory / f"format-{suffix}.{suffix}"
+        command = ["ffmpeg", "-v", "error", "-i", str(video), "-t", "1.2", "-an"]
+        if suffix == "gif":
+            command += ["-vf", "fps=10", "-loop", "0"]
+        elif suffix == "webm":
+            command += ["-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-threads", "1"]
+        else:
+            command += ["-c:v", "copy"]
+        subprocess.run([*command, str(path)], check=True)
+        session = Session(path)
+        session.wait_frame()
+        session.finish()
+    print("PASS: animated GIF, WebM, MKV, MOV and AVI open and reach natural EOF")
+
+    gif_dir = directory / "gif-export"
+    session = Session(directory / "format-gif.gif", looping=True,
+                      extra=("--export-dir", str(gif_dir), "--width", "40"))
+    session.wait_for("ASCII Player | Loop 2")
+    session.send(b" ")
+    session.wait_frame(25, 41)
+    session.send(b"0")
+    session.wait_frame(25, 41)
+    session.send(b"\x05")
+    session.wait_for("Export saved:")
+    exported_gif = next(gif_dir.glob("*.mp4"))
+    metadata = json.loads(subprocess.run(
+        ["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(exported_gif)],
+        capture_output=True, check=True).stdout)
+    assert 1.1 <= float(metadata["format"]["duration"]) <= 1.4
+    assert all(stream["codec_type"] != "audio" for stream in metadata["streams"])
+    session.send(b"q")
+    session.finish()
+    print("PASS: GIF loops, pauses, seeks and exports one silent ASCII MP4 pass")
 
     for audio in (True, False):
         short = directory / f"short-{audio}.mp4"

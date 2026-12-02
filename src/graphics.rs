@@ -211,12 +211,12 @@ impl Graphics {
     }
 
     /// Compose UI only for display. Export continues to use the clean raster.
-    pub fn with_progress(
+    pub fn with_overlay(
         &self,
         frame: RasterFrame,
         size: (u16, u16),
         screen_pixels: Option<(u32, u32)>,
-        percent: u8,
+        lines: &[(u16, String)],
         cell_aligned: bool,
     ) -> RasterFrame {
         let (cols, rows) = (u32::from(size.0).max(1), u32::from(size.1).max(1));
@@ -247,29 +247,42 @@ impl Graphics {
                 pixels[dest..dest + 3].copy_from_slice(&frame.pixels[source..source + 3]);
             }
         }
-        let bar_top = h.saturating_sub(h.div_ceil(rows));
-        pixels[(bar_top * w * 3) as usize..].fill(0);
-        let height = (h - bar_top) as f32;
-        let pitch = w as f32 / cols as f32;
-        let normal = self.font.as_scaled(height);
-        let advance = normal.h_advance(normal.glyph_id('@')).max(0.01);
-        let scaled = self.font.as_scaled(PxScale {
-            x: height * pitch / advance,
-            y: height,
-        });
-        for (index, ch) in render::progress_text(size.0, percent).chars().enumerate() {
-            let mut glyph = scaled.scaled_glyph(ch);
-            glyph.position = point(index as f32 * pitch, bar_top as f32 + scaled.ascent());
-            if let Some(outline) = self.font.outline_glyph(glyph) {
-                let bounds = outline.px_bounds();
-                outline.draw(|x, y, coverage| {
-                    let x = x as i32 + bounds.min.x as i32;
-                    let y = y as i32 + bounds.min.y as i32;
-                    if x >= 0 && x < w as i32 && y >= bar_top as i32 && y < h as i32 {
-                        let dest = ((y as u32 * w + x as u32) * 3) as usize;
-                        pixels[dest..dest + 3].fill((coverage * 255.0).round() as u8);
-                    }
-                });
+        for (row, text) in lines {
+            if u32::from(*row) >= rows {
+                continue;
+            }
+            let bar_top = h * u32::from(*row) / rows;
+            let bottom = h * (u32::from(*row) + 1) / rows;
+            if bottom == bar_top {
+                continue;
+            }
+            pixels[(bar_top * w * 3) as usize..(bottom * w * 3) as usize].fill(0);
+            let height = (bottom - bar_top) as f32;
+            let pitch = w as f32 / cols as f32;
+            let normal = self.font.as_scaled(height);
+            let advance = normal.h_advance(normal.glyph_id('@')).max(0.01);
+            let scaled = self.font.as_scaled(PxScale {
+                x: height * pitch / advance,
+                y: height,
+            });
+            for (index, ch) in text
+                .chars()
+                .take(usize::from(size.0.saturating_sub(1)))
+                .enumerate()
+            {
+                let mut glyph = scaled.scaled_glyph(ch);
+                glyph.position = point(index as f32 * pitch, bar_top as f32 + scaled.ascent());
+                if let Some(outline) = self.font.outline_glyph(glyph) {
+                    let bounds = outline.px_bounds();
+                    outline.draw(|x, y, coverage| {
+                        let x = x as i32 + bounds.min.x as i32;
+                        let y = y as i32 + bounds.min.y as i32;
+                        if x >= 0 && x < w as i32 && y >= bar_top as i32 && y < bottom as i32 {
+                            let dest = ((y as u32 * w + x as u32) * 3) as usize;
+                            pixels[dest..dest + 3].fill((coverage * 255.0).round() as u8);
+                        }
+                    });
+                }
             }
         }
         RasterFrame {
@@ -392,7 +405,9 @@ mod tests {
                 size: (80, 20),
                 display: (8, 2),
             };
-            let composed = graphics.with_progress(frame, (9, 5), Some((90, 50)), 42, cell_aligned);
+            let lines = vec![(4, render::progress_text(9, 42))];
+            let composed =
+                graphics.with_overlay(frame, (9, 5), Some((90, 50)), &lines, cell_aligned);
             for y in 0..40 {
                 for x in 0..90 {
                     let inside =

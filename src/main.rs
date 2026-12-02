@@ -62,7 +62,7 @@ enum RendererMode {
     about = "ASCII video playback with audio. Press ? for controls, q to quit."
 )]
 struct Args {
-    /// Local video file
+    /// Local video or animated GIF (formats and codecs supported by FFmpeg)
     #[arg(required = true)]
     video: Option<PathBuf>,
     #[command(subcommand)]
@@ -248,12 +248,12 @@ fn run(args: Args) -> Result<()> {
     let mut next = None;
     let mut paused = false;
     let mut help = false;
+    let mut help_changed = false;
     let mut quality_notice: Option<Instant> =
         quality_fallback.then(|| Instant::now() + Duration::from_secs(3));
     let mut looping = !args.no_loop;
     let mut pass = 1_u64;
     let mut export: Option<export::Job> = None;
-    let mut export_message = String::new();
     let mut export_reports = Vec::new();
     let mut last_export_progress = Instant::now();
     let mut dirty = true;
@@ -273,7 +273,7 @@ fn run(args: Args) -> Result<()> {
         let mut seek = None;
         if let Some(outcome) = export.as_mut().and_then(export::Job::poll) {
             export = None;
-            export_message = export_outcome(outcome);
+            let export_message = export_outcome(outcome);
             export_reports.push(export_message.clone());
             terminal::set_title(&mut out, &export_message)?;
             out.flush()?;
@@ -283,7 +283,7 @@ fn run(args: Args) -> Result<()> {
         }
         if last_export_progress.elapsed() >= Duration::from_millis(500) {
             if let Some(job) = export.as_ref() {
-                export_message = format!("Export {}% | Ctrl-X cancel", job.percent());
+                let export_message = format!("Export {}% | Ctrl-X cancel", job.percent());
                 terminal::set_title(&mut out, &export_message)?;
                 out.flush()?;
                 dirty = true;
@@ -300,6 +300,7 @@ fn run(args: Args) -> Result<()> {
             match key {
                 Key::Quit => break 'playing,
                 Key::Export => {
+                    let export_message: String;
                     if export.is_none() {
                         let export_size = terminal::size();
                         let request = export::Request {
@@ -337,7 +338,7 @@ fn run(args: Args) -> Result<()> {
                 Key::CancelExport => {
                     if let Some(job) = export.as_ref() {
                         job.cancel();
-                        export_message = "Cancelling export...".into();
+                        let export_message = "Cancelling export...".to_owned();
                         terminal::set_title(&mut out, &export_message)?;
                         out.flush()?;
                     }
@@ -425,6 +426,7 @@ fn run(args: Args) -> Result<()> {
                 }
                 Key::Char('?') | Key::Char('h') => {
                     help = !help;
+                    help_changed = true;
                     clear_before_draw = true;
                 }
                 Key::Char('r') => {
@@ -503,7 +505,23 @@ fn run(args: Args) -> Result<()> {
         }
         if dirty && last_draw.elapsed() >= Duration::from_secs_f64(1.0 / f64::from(settings.fps)) {
             let draw_started = Instant::now();
-            if settings.quality != 1.0 && !help {
+            let status = format!(
+                "{} | Loop: {} | Quality: {:.2} | FPS: {} | Volume: {}%{}",
+                if paused { "Paused" } else { "Playing" },
+                if looping { "on" } else { "off" },
+                settings.quality,
+                settings.fps,
+                settings.volume,
+                if settings.muted { " (muted)" } else { "" },
+            );
+            let lines = render::overlay_lines(
+                size,
+                help,
+                &status,
+                export.as_ref().map(export::Job::percent),
+                quality_notice.is_some(),
+            );
+            if settings.quality != 1.0 {
                 let graphics = graphics
                     .as_mut()
                     .ok_or("Graphics renderer is unavailable")?;
@@ -512,12 +530,12 @@ fn run(args: Args) -> Result<()> {
                 }
                 let pixels = capabilities.screen_pixels(size, terminal::pixel_size());
                 let mut raster = graphics.rasterize(&frame.pixels, dims, size, pixels, &settings);
-                if let Some(job) = export.as_ref() {
-                    raster = graphics.with_progress(
+                if !lines.is_empty() {
+                    raster = graphics.with_overlay(
                         raster,
                         size,
                         pixels,
-                        job.percent(),
+                        &lines,
                         backend == RendererMode::Kitty,
                     );
                 }
@@ -537,23 +555,8 @@ fn run(args: Args) -> Result<()> {
                     }
                     update.extend_from_slice(b"\x1b[2J");
                 }
-                render::draw(&mut update, &frame.pixels, dims, size, &settings, help)?;
-                if quality_notice.is_some() {
-                    render::quality_notice(&mut update, size)?;
-                }
-                if let Some(job) = export.as_ref() {
-                    render::export_progress(&mut update, size, job.percent())?;
-                } else if help {
-                    render::export_status(
-                        &mut update,
-                        size,
-                        &format!(
-                            "Loop: {}  {}",
-                            if looping { "on" } else { "off" },
-                            export_message
-                        ),
-                    )?;
-                }
+                render::draw(&mut update, &frame.pixels, dims, size, &settings)?;
+                render::draw_overlays(&mut update, size.0, &lines)?;
                 if synchronized {
                     out.write_all(terminal::BEGIN_UPDATE)?;
                 }
@@ -561,6 +564,17 @@ fn run(args: Args) -> Result<()> {
                 if synchronized {
                     out.write_all(terminal::END_UPDATE)?;
                 }
+            }
+            if help_changed {
+                terminal::set_title(
+                    &mut out,
+                    if help {
+                        "ASCII Player | PLAYBACK HOTKEYS"
+                    } else {
+                        "ASCII Player"
+                    },
+                )?;
+                help_changed = false;
             }
             out.flush()?;
             rendered += 1;

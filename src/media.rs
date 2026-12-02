@@ -65,11 +65,7 @@ impl MediaInfo {
         if rotated {
             aspect = 1.0 / aspect;
         }
-        let duration = data["format"]["duration"]
-            .as_str()
-            .or(video["duration"].as_str())
-            .and_then(|s| s.parse::<f64>().ok())
-            .filter(|n| n.is_finite() && *n > 0.0)
+        let duration = media_duration(&data, video)
             .ok_or("Unknown video duration; local files with a known duration are required")?;
         Ok(Self {
             aspect,
@@ -77,6 +73,27 @@ impl MediaInfo {
             has_audio: streams.iter().any(|s| s["codec_type"] == "audio"),
         })
     }
+}
+
+fn media_duration(data: &Value, video: &Value) -> Option<f64> {
+    let number = |value: &Value| {
+        value
+            .as_f64()
+            .or_else(|| value.as_str()?.parse::<f64>().ok())
+    };
+    let tick_duration = || {
+        let ticks = number(&video["duration_ts"])?;
+        let (num, den) = video["time_base"].as_str()?.split_once('/')?;
+        Some(ticks * num.parse::<f64>().ok()? / den.parse::<f64>().ok()?)
+    };
+    [
+        number(&data["format"]["duration"]),
+        number(&video["duration"]),
+        tick_duration(),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|value| value.is_finite() && *value > 0.0)
 }
 
 /// Always reap child processes, including startup failures and decoder restarts.
@@ -118,7 +135,11 @@ impl Decoder {
                 .arg("-i")
                 .arg(path)
                 .args(["-map", "0:V:0", "-an", "-sn", "-dn", "-vf"])
-                .arg(format!("fps={fps},scale={cols}:{rows}:flags=area"))
+                // Preserve the last frame of animations shorter than one output
+                // interval as well (notably GIFs at a low selected FPS).
+                .arg(format!(
+                    "fps={fps}:eof_action=pass,scale={cols}:{rows}:flags=area"
+                ))
                 .args([
                     "-pix_fmt", "rgb24", "-f", "rawvideo", "-threads", "1", "pipe:1",
                 ])
@@ -256,6 +277,44 @@ impl Drop for Decoder {
 mod tests {
     use super::*;
     use crate::audio::Player;
+
+    #[test]
+    fn duration_falls_back_to_stream_metadata_and_ticks() {
+        let data = serde_json::json!({"format": {"duration": "N/A"}});
+        let stream = serde_json::json!({"duration": "1.25"});
+        assert_eq!(media_duration(&data, &stream), Some(1.25));
+        let stream = serde_json::json!({"duration_ts": 125, "time_base": "1/100"});
+        assert_eq!(media_duration(&data, &stream), Some(1.25));
+        let stream = serde_json::json!({"duration": "NaN", "duration_ts": 1, "time_base": "1/0"});
+        assert_eq!(media_duration(&data, &stream), None);
+    }
+
+    #[test]
+    fn very_short_gif_keeps_a_frame_at_low_output_fps() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let gif = dir.path().join("short.gif");
+        let status = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=white:size=16x16:rate=100",
+                "-frames:v",
+                "2",
+                "-loop",
+                "0",
+            ])
+            .arg(&gif)
+            .status()?;
+        assert!(status.success());
+        let info = MediaInfo::probe(&gif)?;
+        assert!(!info.has_audio && info.duration < 0.2);
+        let mut decoder = Decoder::start(&gif, 0.0, (8, 8), 5)?;
+        assert!(decoder.first()?.pixels.iter().any(|pixel| *pixel > 0));
+        Ok(())
+    }
 
     #[test]
     fn decode_and_audio_clock_with_real_media() -> Result<()> {

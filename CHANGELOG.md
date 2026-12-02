@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep video playing behind `h` / `?` help, with hotkeys at the top and bottom of the window.
+- Add GIF and other input-format regression checks, short-animation EOF handling, and duration metadata fallbacks.
 - Show a temporary MP4 export progress bar in text, Kitty and Sixel playback, including while paused.
 - Restore the underlying picture after completion, cancellation or errors; keep the progress bar out of exported files.
 

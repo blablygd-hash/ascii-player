@@ -14,7 +14,9 @@ ascii keys
 
 The compiled binary is `ascii-player`. The installation instructions add `ascii` as a symlink to it.
 
-Inputs must be local files with a known duration and codecs supported by the installed FFmpeg and libmpv. The decoder selects the first video track that isn't cover art. The main use case is a file with a single video track.
+Inputs must be local files with a known duration and codecs supported by the installed FFmpeg and libmpv. MP4, MKV, WebM, MOV, AVI and animated GIF have playback integration checks. Input is detected by content, with no extension whitelist. GIF has no audio and uses the ordinary playback clock, seeking and looping. Embedded GIF loop metadata does not override the player's loop controls; export converts one pass to silent MP4.
+
+Duration comes from valid format metadata, then video stream metadata, then stream duration ticks and time base. Invalid or unavailable format duration doesn't hide a usable stream duration. The decoder selects the first video track that isn't cover art. The main use case is a file with a single video track.
 
 ## Platform and dependencies
 
@@ -52,7 +54,7 @@ System dependencies remain separate from release archives. Binary releases requi
 - Display one local video at a time, with audio when available.
 - Fit the video into the terminal and preserve its aspect ratio, accounting for character cell proportions.
 - Resize with the window, including full-screen transitions.
-- Keep the normal playback screen free of permanent controls; show help on demand.
+- Keep the normal playback screen free of permanent controls; show hotkeys in top and bottom bands with `h` or `?`.
 - Support pause, resume, five-second seeks, and restart.
 - Loop by default; `--no-loop` starts in single-pass mode and `l` toggles it during playback.
 - Support volume and mute, monochrome, 256 colors, truecolor, brightness, contrast, and density inversion.
@@ -64,6 +66,10 @@ The full key map is in the [README](../README.md#controls).
 ## Rendering
 
 FFprobe provides metadata. FFmpeg scales decoded RGB frames to the character grid. Rust adjusts the pixel colors and maps luminance to a character in the selected ramp.
+
+Help is a display overlay: the video continues updating in the center while the top and bottom bands show controls and current settings. It doesn't pause or resume the player. Layout leaves at least one uncovered row and reduces the number of help lines in short windows. Text mode draws the picture before the bands; Kitty and Sixel use the same bounded display compositor as export progress. Closing help restores the picture and letterboxing. Export always uses the clean video raster, excluding help and progress.
+
+The FPS filter passes the final frame at EOF, preserving very short GIFs even when the chosen output FPS is low.
 
 At quality 1, output is ordinary ANSI text. Other quality values rasterize the ASCII glyphs into RGB images for Kitty graphics or Sixel. The font comes from `fc-match monospace` or `--font`; terminal font settings aren't changed. Text-only terminals fall back to quality 1 and show a brief notice when density controls are requested.
 
@@ -134,6 +140,8 @@ Rust tests and `tests/terminal_smoke.py` cover:
 - Sixel decoding through an independent decoder, resizing, letterboxing, and mode restoration.
 - Keyboard input, including fragmented escape sequences.
 - Window fitting, resizing, and changes in glyph density.
+- Live help overlays in text, Kitty and Sixel, with static hotkeys and moving center frames.
+- GIF, WebM, MKV, MOV and AVI playback, GIF pause/seek/loop controls, short GIF frames and silent GIF-to-MP4 conversion.
 - Full-screen quality-4 transfers that keep a complete frame visible.
 - Bounded graphics buffers and cleanup after exit.
 - Paths containing spaces and non-ASCII characters.

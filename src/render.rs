@@ -86,17 +86,72 @@ fn line(out: &mut impl Write, row: u16, text: &str, width: u16) -> io::Result<()
     write!(out, "\x1b[K")
 }
 
-pub fn quality_notice(out: &mut impl Write, (cols, rows): (u16, u16)) -> io::Result<()> {
-    line(
-        out,
-        rows.saturating_sub(1),
-        "Text mode: shrink the terminal font for more detail, or use Kitty/Sixel.",
-        cols,
-    )
+const HELP_TOP: [&str; 4] = [
+    "PLAYBACK HOTKEYS  (? / h: close)",
+    "Space: pause/play | Left/Right: seek 5s | 0: restart | l: loop",
+    "Up/Down: quality | [/]: width | a: auto-fit | ,/.: FPS",
+    "+/-: volume | m: mute | Ctrl-E: export | Ctrl-X: cancel",
+];
+const HELP_BOTTOM: [&str; 3] = [
+    "b/B: brightness | n/N: contrast | c: color | i: invert",
+    "g: glyph ramp | r: reset tone/ramp | q/Ctrl-C: quit",
+    "English keyboard layout | Resize the window to fit",
+];
+
+/// Overlay only the edges, retaining at least one unobstructed video row.
+pub fn overlay_lines(
+    (cols, rows): (u16, u16),
+    help: bool,
+    status: &str,
+    progress: Option<u8>,
+    quality_notice: bool,
+) -> Vec<(u16, String)> {
+    if rows == 0 {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    let mut bottom = false;
+    if help {
+        let available = usize::from(rows.saturating_sub(1));
+        let top_count = HELP_TOP.len().min(available.div_ceil(2));
+        let bottom_count = (HELP_BOTTOM.len() + 1).min(available - top_count);
+        for (row, text) in HELP_TOP.iter().take(top_count).enumerate() {
+            lines.push((row as u16, (*text).to_owned()));
+        }
+        for (row, text) in HELP_BOTTOM
+            .iter()
+            .take(bottom_count.saturating_sub(1))
+            .enumerate()
+        {
+            lines.push((rows - bottom_count as u16 + row as u16, (*text).to_owned()));
+        }
+        bottom = bottom_count > 0;
+    }
+    if let Some(percent) = progress {
+        lines.push((rows - 1, progress_text(cols, percent)));
+    } else if bottom {
+        lines.push((rows - 1, status.to_owned()));
+    } else if quality_notice && !help {
+        lines.push((
+            rows - 1,
+            "Text mode: shrink the terminal font for more detail, or use Kitty/Sixel.".into(),
+        ));
+    }
+    for (_, text) in &mut lines {
+        *text = text
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(usize::from(cols.saturating_sub(1)))
+            .collect();
+    }
+    lines
 }
 
-pub fn export_status(out: &mut impl Write, (cols, rows): (u16, u16), text: &str) -> io::Result<()> {
-    line(out, rows.saturating_sub(1), text, cols)
+pub fn draw_overlays(out: &mut impl Write, cols: u16, lines: &[(u16, String)]) -> io::Result<()> {
+    for (row, text) in lines {
+        line(out, *row, text, cols)?;
+    }
+    Ok(())
 }
 
 pub fn progress_text(cols: u16, percent: u8) -> String {
@@ -117,17 +172,12 @@ pub fn progress_text(cols: u16, percent: u8) -> String {
     )
 }
 
-pub fn export_progress(out: &mut impl Write, size: (u16, u16), percent: u8) -> io::Result<()> {
-    export_status(out, size, &progress_text(size.0, percent))
-}
-
 pub fn draw(
     out: &mut impl Write,
     pixels: &[u8],
     (width, height): (u16, u16),
     (cols, rows): (u16, u16),
     settings: &Settings,
-    help: bool,
 ) -> io::Result<()> {
     // One buffered write per frame; reuse equal colors within each row.
     let mut buf = Vec::with_capacity(pixels.len() * 7 + 2000);
@@ -138,52 +188,46 @@ pub fn draw(
         .as_deref()
         .unwrap_or(RAMPS[settings.ramp])
         .as_bytes();
-    if help {
-        for (row, text) in KEYS.iter().take(usize::from(rows)).enumerate() {
-            line(&mut buf, row as u16, text, cols)?;
-        }
-    } else {
-        for y in 0..height {
-            write!(buf, "\x1b[{};{}H", top + y + 1, left + 1)?;
-            let mut last = None;
-            for x in 0..width {
-                let offset = (usize::from(y) * usize::from(width) + usize::from(x)) * 3;
-                let rgb = [
-                    adjusted(pixels[offset], settings),
-                    adjusted(pixels[offset + 1], settings),
-                    adjusted(pixels[offset + 2], settings),
-                ];
-                match settings.color {
-                    ColorMode::Auto | ColorMode::Truecolor => {
-                        // Quantize slightly to reduce escape sequences and terminal work.
-                        let color = rgb.map(|v| v / 8 * 8);
-                        if last != Some(color) {
-                            write!(buf, "\x1b[38;2;{};{};{}m", color[0], color[1], color[2])?;
-                            last = Some(color);
-                        }
-                    }
-                    ColorMode::Ansi => {
-                        let color = rgb.map(|v| (u16::from(v) * 5 / 255) as u8);
-                        if last != Some(color) {
-                            write!(
-                                buf,
-                                "\x1b[38;5;{}m",
-                                16 + u16::from(color[0]) * 36
-                                    + u16::from(color[1]) * 6
-                                    + u16::from(color[2])
-                            )?;
-                            last = Some(color);
-                        }
-                    }
-                    ColorMode::Mono => {
-                        if last.is_none() {
-                            write!(buf, "\x1b[37m")?;
-                            last = Some([255; 3]);
-                        }
+    for y in 0..height {
+        write!(buf, "\x1b[{};{}H", top + y + 1, left + 1)?;
+        let mut last = None;
+        for x in 0..width {
+            let offset = (usize::from(y) * usize::from(width) + usize::from(x)) * 3;
+            let rgb = [
+                adjusted(pixels[offset], settings),
+                adjusted(pixels[offset + 1], settings),
+                adjusted(pixels[offset + 2], settings),
+            ];
+            match settings.color {
+                ColorMode::Auto | ColorMode::Truecolor => {
+                    // Quantize slightly to reduce escape sequences and terminal work.
+                    let color = rgb.map(|v| v / 8 * 8);
+                    if last != Some(color) {
+                        write!(buf, "\x1b[38;2;{};{};{}m", color[0], color[1], color[2])?;
+                        last = Some(color);
                     }
                 }
-                buf.push(glyph(rgb, ramp, settings.invert));
+                ColorMode::Ansi => {
+                    let color = rgb.map(|v| (u16::from(v) * 5 / 255) as u8);
+                    if last != Some(color) {
+                        write!(
+                            buf,
+                            "\x1b[38;5;{}m",
+                            16 + u16::from(color[0]) * 36
+                                + u16::from(color[1]) * 6
+                                + u16::from(color[2])
+                        )?;
+                        last = Some(color);
+                    }
+                }
+                ColorMode::Mono => {
+                    if last.is_none() {
+                        write!(buf, "\x1b[37m")?;
+                        last = Some([255; 3]);
+                    }
+                }
             }
+            buf.push(glyph(rgb, ramp, settings.invert));
         }
     }
     out.write_all(&buf)
@@ -192,6 +236,26 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn help_occupies_only_edges_and_leaves_the_center_clear() {
+        let lines = overlay_lines((80, 24), true, "Playing | Loop: on", None, false);
+        assert_eq!(
+            lines.iter().map(|(row, _)| *row).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3, 20, 21, 22, 23]
+        );
+        for rows in 1..=24 {
+            let lines = overlay_lines((20, rows), true, "Loop: on", None, false);
+            assert!(lines.len() < usize::from(rows));
+            assert!(
+                lines
+                    .iter()
+                    .all(|(row, text)| *row < rows && text.len() <= 19)
+            );
+        }
+        let lines = overlay_lines((80, 24), true, "Loop: on", Some(42), false);
+        assert!(lines.last().unwrap().1.starts_with("Export ["));
+        assert!(overlay_lines((80, 24), false, "", None, false).is_empty());
+    }
     #[test]
     fn progress_fits_tiny_windows_and_reaches_both_endpoints() {
         for cols in 0..=200 {
